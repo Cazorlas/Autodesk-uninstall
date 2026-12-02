@@ -2,6 +2,7 @@ name: Test and publish
 
 # Every push and PR runs the tests on Windows PowerShell 5.1 (Pester 3.4.0 ships with Windows).
 # A tag v<version> also publishes to npm through Trusted Publishing (OIDC): no token, works with passkey 2FA.
+# Every other run goes through the same publish steps with --dry-run, so an action bump is tested before a release.
 # Release: npm version patch|minor  ->  git push --follow-tags
 
 on:
@@ -24,7 +25,6 @@ jobs:
 
   publish:
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     permissions:
       contents: read
@@ -36,10 +36,16 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - name: Tag must match package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ("v$v" -ne '${{ github.ref_name }}') { throw "tag ${{ github.ref_name }} does not match package.json v$v" }
       - name: npm >= 11.5.1 (Trusted Publishing)
         run: npm install -g npm@^11.5.1
-      - run: npm publish
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: npm publish
+      - name: Publish (dry run, throwaway prerelease version)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: npm version prerelease --preid ci --no-git-tag-version && npm publish --dry-run --tag ci
