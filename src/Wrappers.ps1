@@ -44,9 +44,27 @@ function Invoke-AdskProcess {
     [pscustomobject]@{ ExitCode = $process.ExitCode; TimedOut = $false }
 }
 
-function Test-AdskPath {
+function Get-AdskPathState {
+    # Returns exactly 'Present', 'Missing' or 'Denied' and never throws. 'Denied' means this user may not read the
+    # path (e.g. a SYSTEM profile folder when not elevated): the item was not proven missing, only unreadable.
     param([Parameter(Mandatory = $true)][string]$Path)
-    Test-Path -LiteralPath $Path
+    try {
+        if (Test-Path -LiteralPath $Path -ErrorAction Stop) { return 'Present' }
+        return 'Missing'
+    } catch [System.UnauthorizedAccessException] {
+        return 'Denied'
+    } catch {
+        if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::PermissionDenied -or
+            $_.Exception -is [System.UnauthorizedAccessException] -or
+            $_.Exception.InnerException -is [System.UnauthorizedAccessException]) { return 'Denied' }
+        return 'Missing'
+    }
+}
+
+function Test-AdskPath {
+    # Boolean contract. 'Denied' counts as present: the item may exist, and callers that act on it handle failures per item.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    (Get-AdskPathState -Path $Path) -ne 'Missing'
 }
 
 function Move-AdskItem {

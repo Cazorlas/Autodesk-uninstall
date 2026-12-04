@@ -153,7 +153,12 @@ function Test-AdskReinstallReadiness {
     foreach ($service in Get-AdskService) {
         if ($service.Name -notmatch 'Adsk|Autodesk|AdAppMgr|Genuine' -and $service.DisplayName -notmatch 'Autodesk' -and $service.PathName -notmatch '\\Autodesk(?: Shared)?\\') { continue }
         $binary = (Split-AdskCommand ([Environment]::ExpandEnvironmentVariables([string]$service.PathName))).Exe
-        if (-not $binary -or -not (Test-AdskPath $binary)) {
+        $state = if ($binary) { Get-AdskPathState -Path $binary } else { 'Missing' }
+        if ($state -eq 'Denied') {
+            New-AdskReadinessFinding -Severity Warning -Code ServiceBinaryUnverified -Target $service.Name `
+                -Message "Không đọc được tệp thực thi của dịch vụ $($service.Name) khi chạy không có quyền quản trị: $binary." `
+                -Fix 'Chạy lại kiểm tra readiness bằng quyền quản trị (Run as administrator) để xác minh tệp thực thi của dịch vụ.'
+        } elseif ($state -ne 'Present') {
             New-AdskReadinessFinding -Severity Error -Code ServiceBinaryMissing -Target $service.Name `
                 -Message "Dịch vụ $($service.Name) thiếu tệp thực thi: $binary." `
                 -Fix 'Cài lại hoặc sửa thành phần Autodesk sở hữu dịch vụ bằng bộ cài chính thức, rồi gỡ bằng công cụ của hãng nếu cần.'
