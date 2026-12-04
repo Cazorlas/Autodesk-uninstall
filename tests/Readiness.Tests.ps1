@@ -12,6 +12,7 @@ Describe 'T3 readiness and per-item repairs' {
         Mock Get-AdskProcessByPath { @() } -ModuleName AutodeskCleaner
         Mock Test-AdskMsiBusy { $false } -ModuleName AutodeskCleaner
         Mock Test-AdskPath { $false } -ModuleName AutodeskCleaner
+        Mock Get-AdskPathState { 'Missing' } -ModuleName AutodeskCleaner
         Mock New-AdskDirectory {} -ModuleName AutodeskCleaner
         Mock Move-AdskItem {} -ModuleName AutodeskCleaner
         Mock Export-AdskRegistryKey {} -ModuleName AutodeskCleaner
@@ -62,6 +63,21 @@ Describe 'T3 readiness and per-item repairs' {
         $finding = Test-AdskReinstallReadiness | Where-Object Code -eq ServiceBinaryMissing
         $finding.Severity | Should BeExactly 'Error'
         $finding.Target | Should BeExactly 'AdskLicensingService'
+    }
+
+    It '12b reports an unreadable service binary as unverified, not missing' {
+        Mock Get-AdskService { [pscustomobject]@{ Name = 'AdskComponentRuntime'; DisplayName = 'Autodesk Component Runtime'; PathName = '"C:\WINDOWS\system32\config\systemprofile\AppData\Local\Autodesk\Genuine Autodesk Service\AdskComponentRuntime.exe"' } } -ModuleName AutodeskCleaner
+        Mock Get-AdskPathState { 'Denied' } -ModuleName AutodeskCleaner -ParameterFilter { $Path -like '*AdskComponentRuntime.exe' }
+        $findings = @(Test-AdskReinstallReadiness)
+        $unverified = @($findings | Where-Object Code -eq ServiceBinaryUnverified)
+        $unverified.Count | Should Be 1
+        $unverified[0].Severity | Should BeExactly 'Warning'
+        $unverified[0].Target | Should BeExactly 'AdskComponentRuntime'
+        @($findings | Where-Object Code -eq ServiceBinaryMissing).Count | Should Be 0
+        Repair-AdskReinstallBlocker $unverified[0] | Should BeExactly $unverified[0].Fix
+        Assert-MockCalled New-AdskDirectory -ModuleName AutodeskCleaner -Scope It -Times 0 -Exactly
+        Assert-MockCalled Move-AdskItem -ModuleName AutodeskCleaner -Scope It -Times 0 -Exactly
+        Assert-MockCalled Export-AdskRegistryKey -ModuleName AutodeskCleaner -Scope It -Times 0 -Exactly
     }
 
     It '13 reports pending rename as warning and returns guidance without writes' {
@@ -159,6 +175,29 @@ Describe 'T3 readiness and per-item repairs' {
         Mock Get-AdskReadinessInstallerProducts { [pscustomobject]@{ ProductCode = '{12345678-90AB-CDEF-1234-567890ABCDEF}'; PackedGuid = '87654321BA09FEDC2143658709BADCFE'; ProductName = 'Other vendor' } } -ModuleName AutodeskCleaner
         Mock Get-AdskService { [pscustomobject]@{ Name = 'OtherService'; DisplayName = 'Other'; PathName = 'C:\missing.exe' } } -ModuleName AutodeskCleaner
         @(Test-AdskReinstallReadiness).Count | Should Be 0
+    }
+}
+
+Describe 'Path state wrapper on access denied' {
+    It 'returns Denied when Test-Path throws UnauthorizedAccessException' {
+        Mock Test-Path { throw (New-Object System.UnauthorizedAccessException 'Access to the path is denied.') } -ModuleName AutodeskCleaner
+        Get-AdskPathState -Path 'C:\denied\service.exe' | Should BeExactly 'Denied'
+    }
+
+    It 'returns Missing when Test-Path says false' {
+        Mock Test-Path { $false } -ModuleName AutodeskCleaner
+        Get-AdskPathState -Path 'C:\missing\service.exe' | Should BeExactly 'Missing'
+    }
+
+    It 'returns Present when Test-Path says true' {
+        Mock Test-Path { $true } -ModuleName AutodeskCleaner
+        Get-AdskPathState -Path 'C:\present\service.exe' | Should BeExactly 'Present'
+    }
+
+    It 'Test-AdskPath treats Denied as present and does not throw' {
+        Mock Get-AdskPathState { 'Denied' } -ModuleName AutodeskCleaner
+        { Test-AdskPath -Path 'C:\denied\service.exe' } | Should Not Throw
+        Test-AdskPath -Path 'C:\denied\service.exe' | Should Be $true
     }
 }
 
