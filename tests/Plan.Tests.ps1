@@ -121,3 +121,28 @@ Describe 'T8 Desktop Connector removal plan' {
         $plan.SharedRemoved | Should Be $false
     }
 }
+
+Describe 'Packages without a publisher' {
+    BeforeEach {
+        $packages = @(Get-FixtureRows | ConvertTo-AdskPackage)
+        $row = @(Get-FixtureRows)[0]
+        $row.KeyName = 'company-tools'
+        $row.DisplayName = 'Company tools for Revit 2025'
+        $row.Publisher = $null
+        $packages += ConvertTo-AdskPackage $row
+    }
+
+    It 'are kept by default and selected only with IncludeThirdParty' {
+        $plan = New-AdskRemovalPlan -Packages $packages -Group Revit -Year 2025
+        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Company tools for Revit 2025' }).Count | Should Be 0
+        @($plan.Kept | Where-Object { $_.Package.DisplayName -eq 'Company tools for Revit 2025' -and $_.Reason -match 'no publisher' }).Count | Should Be 1
+        $plan = New-AdskRemovalPlan -Packages $packages -Group Revit -Year 2025 -IncludeThirdParty
+        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Company tools for Revit 2025' }).Count | Should Be 1
+    }
+
+    It 'still protect shared components, because the owner of the entry is unknown' {
+        $plan = New-AdskRemovalPlan -Packages $packages -All
+        $plan.SharedRemoved | Should Be $false
+        @($plan.Steps | Where-Object { $_.Package.Group -in @('Shared', 'Infrastructure') }).Count | Should Be 0
+    }
+}

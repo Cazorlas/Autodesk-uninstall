@@ -1,3 +1,11 @@
+function Test-AdskNeedsShared {
+    # Shared/Infrastructure must stay while such a package is installed. An entry without a publisher is third party for
+    # the selection, but it could still be an Autodesk product, so it keeps the shared components too.
+    param([Parameter(Mandatory = $true)][psobject]$Package)
+    $Package.Group -notin @('Shared', 'Infrastructure') -and $Package.Role -ne 'DevTool' -and
+        (-not $Package.ThirdParty -or [string]::IsNullOrWhiteSpace($Package.Publisher))
+}
+
 function New-AdskRemovalPlan {
     [CmdletBinding()]
     param(
@@ -13,7 +21,11 @@ function New-AdskRemovalPlan {
     $reasons = @{}
     $eligible = @($Packages | Where-Object { $IncludeThirdParty -or (-not $_.ThirdParty -and $_.Role -ne 'DevTool') })
     foreach ($package in $Packages) {
-        if ($eligible.Id -notcontains $package.Id) { $reasons[$package.Id] = 'DevTool or third-party package excluded'; continue }
+        if ($eligible.Id -notcontains $package.Id) {
+            $reasons[$package.Id] = 'DevTool or third-party package excluded'
+            if ([string]::IsNullOrWhiteSpace($package.Publisher)) { $reasons[$package.Id] = 'Entry has no publisher; treated as third-party' }
+            continue
+        }
         if ($package.Group -in @('Shared', 'Infrastructure')) { continue }
         if (-not $All -and $Group -notcontains $package.Group) { $reasons[$package.Id] = 'Group not selected'; continue }
         $yearSelected = $All -or -not $Year -or ($null -ne $package.Year -and $Year -contains $package.Year)
@@ -27,10 +39,7 @@ function New-AdskRemovalPlan {
         else { $reasons[$package.Id] = 'Year not selected; year-less packages require every year' }
     }
     # Kind None still belongs to the selection (and Skipped); it has no command to execute.
-    $outside = @($Packages | Where-Object {
-        $_.Group -notin @('Shared', 'Infrastructure') -and -not $_.ThirdParty -and
-        $_.Role -ne 'DevTool' -and -not $selected.ContainsKey($_.Id)
-    })
+    $outside = @($Packages | Where-Object { (Test-AdskNeedsShared -Package $_) -and -not $selected.ContainsKey($_.Id) })
     $sharedRemoved = $outside.Count -eq 0
     foreach ($package in $eligible) {
         if ($package.Group -in @('Shared', 'Infrastructure')) {

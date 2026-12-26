@@ -40,14 +40,15 @@ function ConvertTo-AdskPackage {
         $groups = [ordered]@{
             DesktopConnector = 'Desktop Connector'
             Navisworks = 'Navisworks'
-            Revit = 'Revit|RSA |REX |Results Explorer|Generative Design For Revit|Personal Accelerator'
+            Revit = 'Revit|\bRSA |\bREX |Results Explorer|Generative Design For Revit|Personal Accelerator'
             Civil3D = 'Civil 3D'
-            AutoCAD = 'AutoCAD|ACAD|AutoCAD Open in Desktop'
-            Inventor = 'Inventor'
+            AutoCAD = 'AutoCAD|\bACAD\b|AutoCAD Open in Desktop'
+            # Word boundaries keep names such as Inventory Manager out of a product group.
+            Inventor = '\bInventor\b'
             '3dsMax' = '3ds Max'
-            Maya = 'Maya'
-            Infrastructure = 'Licensing|Genuine Service|Autodesk Access|Single Sign On|Identity Manager|Desktop App|App Manager|ODIS|Autodesk Installer'
-            Shared = 'Material Library|RealDWG|Interoperability Engine|CER|Featured Apps|Save to Web|Autodesk Shared'
+            Maya = '\bMaya(?![a-z])'
+            Infrastructure = 'Licensing|Genuine Service|Autodesk Access|Single Sign On|Identity Manager|Desktop App|App Manager|\b(?:Ad)?ODIS\b|Autodesk Installer'
+            Shared = 'Material Library|RealDWG|Interoperability Engine|\bCER\b|Featured Apps|Save to Web|Autodesk Shared'
         }
         foreach ($entry in $groups.GetEnumerator()) {
             if ($name -match $entry.Value) { $group = $entry.Key; break }
@@ -74,7 +75,8 @@ function ConvertTo-AdskPackage {
             Exe = $split.Exe
             Arguments = $split.Arguments
             HasQuietCommand = (-not [string]::IsNullOrWhiteSpace($Row.QuietUninstallString))
-            ThirdParty = (-not [string]::IsNullOrWhiteSpace($Row.Publisher) -and $Row.Publisher -notmatch 'Autodesk')
+            # Without a publisher the owner is unknown, so the entry is never assumed to be Autodesk's.
+            ThirdParty = ($Row.Publisher -notmatch 'Autodesk')
             Group = $group
             Role = $role
         }

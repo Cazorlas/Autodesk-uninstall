@@ -167,3 +167,44 @@ Describe 'Fixture privacy' {
         }
     }
 }
+
+Describe 'Publisher and group recognition' {
+    BeforeEach {
+        $row = @(Get-FixtureRows)[0]
+        $row.QuietUninstallString = $null
+    }
+
+    It 'treats a missing publisher as third party' {
+        $row.DisplayName = 'Company tools for Revit 2025'
+        foreach ($publisher in @($null, '', '   ')) {
+            $row.Publisher = $publisher
+            (ConvertTo-AdskPackage $row).ThirdParty | Should Be $true
+        }
+        $row.Publisher = 'Autodesk, Inc.'
+        (ConvertTo-AdskPackage $row).ThirdParty | Should Be $false
+    }
+
+    It 'does not find a product name inside a longer word' {
+        foreach ($name in @('Inventory Manager', 'Autodesk Inventory Manager 2025', 'Mayan Calendar', 'Academy Tools', 'Certificate Viewer', 'Versa Tools', 'Periodisation Kit')) {
+            $row.DisplayName = $name
+            (ConvertTo-AdskPackage $row).Group | Should BeExactly 'Other'
+        }
+    }
+
+    It 'still recognizes the real product names' {
+        $expected = @{ 'Autodesk Inventor Professional 2025' = 'Inventor'; 'Autodesk Maya 2025' = 'Maya'; 'Maya2025' = 'Maya'
+            'ACAD Private' = 'AutoCAD'; 'Autodesk CER' = 'Shared'; 'RSA COM' = 'Revit'; 'REX Framework' = 'Revit'; 'Autodesk AdODIS' = 'Infrastructure' }
+        foreach ($name in $expected.Keys) {
+            $row.DisplayName = $name
+            (ConvertTo-AdskPackage $row).Group | Should BeExactly $expected[$name]
+        }
+    }
+
+    It 'reads only Autodesk rows from the registry and drops unrelated look-alike names' {
+        Test-AdskRegistryRow -DisplayName 'Inventory Manager' -Publisher $null | Should Be $false
+        Test-AdskRegistryRow -DisplayName 'Mayan Calendar' -Publisher 'Example Vendor' | Should Be $false
+        Test-AdskRegistryRow -DisplayName 'Inventor 2025' -Publisher $null | Should Be $true
+        Test-AdskRegistryRow -DisplayName 'pyRevit version 1.2.3.4' -Publisher 'Example Publisher' | Should Be $true
+        Test-AdskRegistryRow -DisplayName 'Anything' -Publisher 'Autodesk, Inc.' | Should Be $true
+    }
+}

@@ -1,3 +1,9 @@
+function Test-AdskRegistryRow {
+    param([AllowNull()][AllowEmptyString()][string]$DisplayName, [AllowNull()][AllowEmptyString()][string]$Publisher)
+    $Publisher -match 'Autodesk' -or
+        $DisplayName -match 'Autodesk|Revit|AutoCAD|Navisworks|Desktop Connector|Civil 3D|\bInventor\b|3ds Max|\bMaya(?![a-z])'
+}
+
 function Get-AdskRegistryRows {
     $roots = @(
         @{ Hive = 'HKLM'; View = '64'; RegistryHive = 'LocalMachine'; RegistryView = 'Registry64' }
@@ -18,8 +24,7 @@ function Get-AdskRegistryRows {
                     try {
                         $row = [ordered]@{ Hive = $root.Hive; View = $root.View; KeyName = $name }
                         foreach ($field in $fields) { $row[$field] = $key.GetValue($field) }
-                        if ($row.Publisher -match 'Autodesk' -or
-                            $row.DisplayName -match 'Autodesk|Revit|AutoCAD|Navisworks|Desktop Connector|Civil 3D|Inventor|3ds Max|Maya') {
+                        if (Test-AdskRegistryRow -DisplayName $row.DisplayName -Publisher $row.Publisher) {
                             [pscustomobject]$row
                         }
                     } finally { $key.Dispose() }
