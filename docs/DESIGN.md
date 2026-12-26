@@ -17,7 +17,8 @@ Test command: `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-tes
    only exception is `Repair-AdskReinstallBlocker` for an ARP key whose uninstaller file is missing AND has no MSI
    registration, opt-in per item, exported to `.reg` first.
 2. A failed uninstall (exit not in 0, 1605, 1614, 3010, 1641) marks its **group+year failed**: no further steps and no
-   remnant cleanup for that group+year, and no Shared/Infrastructure step for the whole run.
+   remnant cleanup for that group+year, and no Shared/Infrastructure step for the whole run. The same block applies when a
+   product is skipped, times out, or is still registered when the first Shared/Infrastructure step is due.
 3. 3010/1641 set `RebootRequired`; the report says "reboot before reinstalling".
 4. Never write RunOnce/Run entries, never touch `PendingFileRenameOperations`, CBS/WU reboot flags, `%TEMP%` as a
    whole, FLEXlm/Macrovision, VC++/.NET/WebView2 runtimes, `C:\Windows\Installer`, `SharedDLLs`.
@@ -26,16 +27,24 @@ Test command: `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-tes
 6. Never use `Win32_Product` (it triggers MSI self-repair). Read the registry.
 7. Shared / Infrastructure packages are removed only when the plan removes **every** non-Shared Autodesk package
    (i.e. nothing that needs them stays installed). Removing only Revit 2025 leaves Licensing, ODIS, Access, Genuine,
-   Material Library, CER, SSO, RealDWG etc. in place.
+   Material Library, CER, SSO, RealDWG etc. in place. A selected product without a usable silent command also keeps them
+   (`SharedBlockedBy`), except a hidden registration that goes with a visible bundle of the same group+year. An entry
+   without a publisher keeps them too.
 8. Remnant cleanup **moves** folders into a quarantine on the same drive (`<drive>:\AutodeskCleaner.Quarantine\<runId>\`),
    never deletes; registry remnants are exported to `.reg` before delete. Only per-group, per-year paths, never a whole
-   root (`C:\Program Files\Autodesk`, `Autodesk Shared`, `C:\ProgramData\Autodesk`).
+   root (`C:\Program Files\Autodesk`, `Autodesk Shared`, `C:\ProgramData\Autodesk`). An `InstallLocation` is used (for cleanup
+   and for finding processes to close) only when `Test-AdskProductFolder` recognizes the folder name as the product name
+   with its year. When a kept package may still use a folder (`Get-AdskFolderHolder`), the folder stays and the reason is
+   reported: for an AutoCAD folder that is any kept product of the same year without a usable install location.
 9. User data (`%APPDATA%`/`%LOCALAPPDATA%` product settings, Revit add-in folders, Desktop Connector workspaces
    `%USERPROFILE%\DC`, `%USERPROFILE%\ACCDocs`) is never touched unless `-IncludeUserData`, and workspaces never.
 10. `-DryRun` (default in the UI until the user confirms) changes nothing: no process, no registry write, no file move.
 11. Every side effect goes through one small wrapper function so tests can `Mock` it:
     `Get-AdskRegistryRows`, `Invoke-AdskProcess`, `Test-AdskPath`, `Move-AdskItem`, `Export-AdskRegistryKey`,
     `Remove-AdskRegistryKey`, `Get-AdskService`, `Get-AdskProcessByPath`, `Stop-AdskProcess`, `Test-AdskMsiBusy`.
+12. A real run prints the full plan first (steps, kept, skipped, running processes, folders to move) and then asks for `GO`
+    inside `Invoke-AdskCleanerFlow`; `-Confirm`/`-Yes` cannot answer it. Only printed steps run, only printed processes are
+    closed and only printed folders move.
 
 ## Layout
 
@@ -54,7 +63,7 @@ tests/run-tests.ps1, tests/*.Tests.ps1, tests/fixtures/arp-host.json
 
 ## Data contract
 
-`Get-AdskRegistryRows` returns raw rows with exactly the fields of `tests/fixtures/arp-host.json`:
+`Get-AdskRegistryRows` returns raw rows with exactly the fields of `tests/fixtures/arp-host.json` (invented data, never a copy of a machine):
 `Hive View KeyName DisplayName DisplayVersion Publisher UninstallString QuietUninstallString SystemComponent
 WindowsInstaller InstallLocation ParentKeyName`, from `HKLM\...\Uninstall` (View 64), `HKLM\SOFTWARE\WOW6432Node\...\Uninstall`
 (View 32) and `HKCU\...\Uninstall` (View 64). Rows kept: Publisher matches `Autodesk`, or DisplayName matches
@@ -71,14 +80,15 @@ WindowsInstaller InstallLocation ParentKeyName`, from `HKLM\...\Uninstall` (View
 | Kind | `ODIS` (exe ends `\AdODIS\V1\Installer.exe`), `Helper` (`AdskUninstallHelper.exe`), `MSI` (`msiexec` with a `{GUID}`), `Exe` (any other command), `None` (no command) |
 | ProductCode | `{GUID}` for MSI (from the command, else from KeyName when it is a GUID), else `$null` |
 | Exe, Arguments | from `Split-AdskCommand` of `QuietUninstallString` if present, else `UninstallString` |
-| ThirdParty | Publisher present and not matching `Autodesk` (pyRevit, RevitLookup, SDKs...) |
+| ThirdParty | Publisher missing or not matching `Autodesk` (pyRevit, RevitLookup, SDKs...) |
 | Group | see below |
 | Role | `Update`, `LanguagePack`, `Content`, `Addon`, `Main`, `MaterialLibrary`, `Shared`, `Infrastructure`, `DevTool` |
 
 `Split-AdskCommand` handles: quoted exe (`"C:\a b\x.exe" args`), unquoted exe path with spaces up to the first
 `.exe` (`C:\Program Files\Autodesk\AdODIS\V1\Installer.exe -i uninstall ...`), `MsiExec.exe /I{GUID}` / `/X{GUID}`.
 
-Groups (first match wins, case-insensitive, on DisplayName):
+Groups (first match wins, case-insensitive, on DisplayName; short names such as `Inventor`, `Maya`, `ACAD`, `CER`, `ODIS`
+match whole words only, so `Inventory Manager` is not Inventor):
 `DesktopConnector` (`Desktop Connector`), `Navisworks` (`Navisworks`), `Revit` (`Revit|RSA |REX |Results Explorer|
 Generative Design For Revit|Personal Accelerator`), `Civil3D` (`Civil 3D`), `AutoCAD` (`AutoCAD|ACAD|AutoCAD Open in
 Desktop`), `Inventor`, `3dsMax` (`3ds Max`), `Maya`, `Infrastructure` (`Licensing|Genuine Service|Autodesk Access|
@@ -92,12 +102,12 @@ unless `-IncludeThirdParty`.
 `New-AdskRemovalPlan -Packages <pkg[]> [-Group <string[]>] [-Year <int[]>] [-All] [-IncludeThirdParty]` ->
 ordered `Step[]`: `Order Package Action Reason`. `Action` is `Uninstall` for visible packages (Hidden = false) and
 `UninstallIfPresent` for Hidden packages of the same group+year (ODIS bundles remove their hidden MSI children; the
-executor re-checks the key and skips when already gone). Kind `None` -> no step, listed in `Skipped`.
+executor re-checks the key and skips when already gone). Kind `None`, or `Exe` without a quiet command -> no step, listed in `Skipped` with `RemovedWithBundle`.
 Order inside the run: Addon/Content/LanguagePack -> Update -> Main -> hidden leftovers -> (only with rule 7)
 MaterialLibrary -> Shared -> Infrastructure in the fixed order `Desktop App/App Manager, Access, Single Sign On,
 Identity Manager, Genuine Service, Licensing, ODIS`. Year-less group members (e.g. `Generative Design For Revit`) go
 with the group only when every year of that group is selected or `-Year` is not given.
-The plan object also carries `Kept` (packages left installed and why) and `SharedRemoved` (bool).
+The plan object also carries `Kept` (packages left installed and why), `SharedRemoved` (bool) and `SharedBlockedBy` (names).
 
 ## Executor contract (T2)
 
@@ -110,7 +120,7 @@ QuietUninstallString preferred, otherwise step is `Skipped` with reason "no sile
 
 ## Cleanup + readiness contract (T3)
 
-`Get-AdskRemnant -Packages <remaining> -Removed <group,year pairs> [-IncludeUserData]` -> candidate list
+`Get-AdskRemnant -Packages <remaining> -Removed <group,year pairs> [-IncludeUserData] [-Projection] [-Held <ArrayList>]` -> candidate list
 `Path Kind(Folder|RegistryKey) Group Year UserData Reason`, only for group+year pairs with no remaining package.
 `Invoke-AdskRemnantCleanup -Remnant -RunId [-DryRun]` moves/exports+deletes per rule 8.
 `Test-AdskReinstallReadiness` (read-only) -> findings `Severity Code Message Target Fix`:
