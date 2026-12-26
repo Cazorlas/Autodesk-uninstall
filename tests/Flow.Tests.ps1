@@ -121,7 +121,7 @@ Describe 'T6 flow path and remnant scope' {
     It 'ignores a kept Autodesk root and still prompts for the selected product process' {
         $global:T6Kept = @([pscustomobject]@{ Package = [pscustomobject]@{ Group = 'Revit'; Year = 2024; InstallLocation = 'D:\Program Files\Autodesk\\' }; Reason = 'kept' })
         $global:T6ConfirmSeen = $false
-        Mock Get-AdskProcessByPath { [pscustomobject]@{ Id = 64408; Path = 'D:\Program Files\Autodesk\Revit 2025\Revit.exe' } } -ModuleName AutodeskCleaner
+        Mock Get-AdskProcessByPath { [pscustomobject]@{ Id = 123; Path = 'D:\Program Files\Autodesk\Revit 2025\Revit.exe' } } -ModuleName AutodeskCleaner
         Mock Stop-AdskProcess {} -ModuleName AutodeskCleaner
         $summary = Invoke-AdskCleanerFlow -Group Revit -Year 2025 -LogRoot $TestDrive -Confirm { $global:T6ConfirmSeen = $true; $false }
         Assert-MockCalled Get-AdskProcessByPath -ModuleName AutodeskCleaner -Scope It -Times 1 -Exactly

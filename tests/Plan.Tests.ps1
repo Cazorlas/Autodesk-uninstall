@@ -23,7 +23,7 @@ Describe 'Removal plan contract' {
         @($plan.Steps | Where-Object { $_.Package.Group -ne 'Revit' }).Count | Should Be 0
         @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Generative Design For Revit' }).Count | Should Be 0
         $plan.SharedRemoved | Should Be $false
-        @($plan.Kept | Where-Object { $_.Package.DisplayName -eq 'Autodesk Access 2.24.0.516' -and $_.Reason }).Count | Should Be 1
+        @($plan.Kept | Where-Object { $_.Package.DisplayName -eq 'Autodesk Access 1.0.0.1' -and $_.Reason }).Count | Should Be 1
     }
 
     It '12 selects every Revit year and year-less members while keeping other groups' {
@@ -60,7 +60,7 @@ Describe 'Removal plan contract' {
 
     It '14 includes pyRevit and RevitLookup only with IncludeThirdParty' {
         $plan = New-AdskRemovalPlan -Packages $packages -All -IncludeThirdParty
-        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'pyRevit version 6.5.3.26176' }).Count | Should Be 1
+        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'pyRevit version 1.2.3.4' }).Count | Should Be 1
         @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'RevitLookup' }).Count | Should Be 2
         @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Revit 2027 SDK' }).Count | Should Be 1
     }
