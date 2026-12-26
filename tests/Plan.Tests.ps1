@@ -146,3 +146,41 @@ Describe 'Packages without a publisher' {
         @($plan.Steps | Where-Object { $_.Package.Group -in @('Shared', 'Infrastructure') }).Count | Should Be 0
     }
 }
+
+Describe 'Products that cannot be removed automatically' {
+    BeforeEach {
+        $packages = @(Get-FixtureRows | ConvertTo-AdskPackage)
+        $row = @(Get-FixtureRows)[0]
+        $row.KeyName = 'manual-product'
+        $row.DisplayName = 'Autodesk Inventor 2025'
+        $row.QuietUninstallString = $null
+        $row.UninstallString = '"C:\Program Files\Autodesk\Inventor 2025\setup.exe" /uninstall'
+    }
+
+    It 'skips an uninstaller without a silent mode and keeps the shared components' {
+        $plan = New-AdskRemovalPlan -Packages ($packages + (ConvertTo-AdskPackage $row)) -All
+        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Autodesk Inventor 2025' }).Count | Should Be 0
+        @($plan.Skipped | Where-Object { $_.Package.DisplayName -eq 'Autodesk Inventor 2025' -and $_.Reason -match 'silent' -and -not $_.RemovedWithBundle }).Count | Should Be 1
+        $plan.SharedRemoved | Should Be $false
+        ($plan.SharedBlockedBy -join ',') | Should BeExactly 'Autodesk Inventor 2025'
+        @($plan.Steps | Where-Object { $_.Package.Group -in @('Shared', 'Infrastructure') }).Count | Should Be 0
+        @($plan.Kept | Where-Object { $_.Package.Group -eq 'Infrastructure' -and $_.Reason -match 'Autodesk Inventor 2025' }).Count | Should BeGreaterThan 0
+    }
+
+    It 'does the same for a product without any uninstall command' {
+        $row.UninstallString = $null
+        foreach ($hidden in @($null, 1)) {
+            $row.SystemComponent = $hidden
+            $plan = New-AdskRemovalPlan -Packages ($packages + (ConvertTo-AdskPackage $row)) -All
+            $plan.SharedRemoved | Should Be $false
+            ($plan.SharedBlockedBy -join ',') | Should BeExactly 'Autodesk Inventor 2025'
+        }
+    }
+
+    It 'expects a hidden registration to go with the visible bundle of the same product' {
+        $plan = New-AdskRemovalPlan -Packages $packages -All
+        $plan.SharedRemoved | Should Be $true
+        @($plan.SharedBlockedBy).Count | Should Be 0
+        @($plan.Skipped | Where-Object { -not $_.RemovedWithBundle }).Count | Should Be 0
+    }
+}

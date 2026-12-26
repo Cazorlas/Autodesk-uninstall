@@ -166,3 +166,62 @@ Describe 'Executor contract' {
         @(Get-ChildItem $TestDrive).Count | Should Be 1
     }
 }
+
+Describe 'Shared components wait for every product' {
+    BeforeEach {
+        Mock Invoke-AdskProcess { [pscustomobject]@{ ExitCode = 0; TimedOut = $false } } -ModuleName AutodeskCleaner
+        Mock Test-AdskMsiBusy { $false } -ModuleName AutodeskCleaner
+        Mock Start-Sleep {} -ModuleName AutodeskCleaner
+        $global:ExecutorRows = @()
+        Mock Get-AdskRegistryRows { if ($global:ExecutorRows -eq 'throw') { throw 'registry unavailable' }; $global:ExecutorRows } -ModuleName AutodeskCleaner
+        $product = New-ExecutorTestStep 1
+        $shared = New-ExecutorTestStep 3 Shared
+        $licensing = New-ExecutorTestStep 4 Infrastructure
+        $plan = [pscustomobject]@{ Steps = @($product; $shared; $licensing); Skipped = @() }
+        $row = @(Get-FixtureRows)[0]
+    }
+
+    It 'skips them after a product without a silent uninstaller, but still removes other packages of that product' {
+        $product.Package.Kind = 'Exe'
+        $product.Package.HasQuietCommand = $false
+        $plan.Steps += New-ExecutorTestStep 2
+        $result = Invoke-AdskRemovalPlan $plan -LogDir $TestDrive
+        ($result.Steps.Status -join ',') | Should BeExactly 'Skipped,Succeeded,Skipped,Skipped'
+        $result.Steps[2].Reason | Should Match 'still installed'
+        Assert-MockCalled Invoke-AdskProcess -ModuleName AutodeskCleaner -Scope It -Times 1 -Exactly
+    }
+
+    It 'shows the same decision in a dry run' {
+        $product.Package.Kind = 'Exe'
+        $product.Package.HasQuietCommand = $false
+        $result = Invoke-AdskRemovalPlan $plan -LogDir $TestDrive -DryRun
+        ($result.Steps.Status -join ',') | Should BeExactly 'Skipped,Skipped,Skipped'
+        Assert-MockCalled Invoke-AdskProcess -ModuleName AutodeskCleaner -Scope It -Times 0 -Exactly
+    }
+
+    It 'skips them when an Autodesk product is still registered after the uninstallers ran' {
+        $row.DisplayName = 'Autodesk Civil 3D 2024'
+        $global:ExecutorRows = @($row)
+        $result = Invoke-AdskRemovalPlan $plan -LogDir $TestDrive
+        ($result.Steps.Status -join ',') | Should BeExactly 'Succeeded,Skipped,Skipped'
+        $result.Steps[1].Reason | Should Match 'Autodesk Civil 3D 2024'
+    }
+
+    It 'skips them when a selected entry without a command did not disappear' {
+        $row.DisplayName = 'Company tools for Revit 2025'
+        $row.Publisher = 'Example Vendor'
+        $global:ExecutorRows = @($row)
+        (Invoke-AdskRemovalPlan $plan -LogDir $TestDrive).Steps[1].Status | Should BeExactly 'Succeeded'
+        $plan.Skipped = @([pscustomobject]@{ Package = (ConvertTo-AdskPackage $row); Reason = 'test' })
+        (Invoke-AdskRemovalPlan $plan -LogDir $TestDrive).Steps[1].Status | Should BeExactly 'Skipped'
+    }
+
+    It 'skips them when the inventory cannot be read again' {
+        $global:ExecutorRows = 'throw'
+        ((Invoke-AdskRemovalPlan $plan -LogDir $TestDrive).Steps.Status -join ',') | Should BeExactly 'Succeeded,Skipped,Skipped'
+    }
+
+    It 'removes them once no product is left' {
+        ((Invoke-AdskRemovalPlan $plan -LogDir $TestDrive).Steps.Status -join ',') | Should BeExactly 'Succeeded,Succeeded,Succeeded'
+    }
+}

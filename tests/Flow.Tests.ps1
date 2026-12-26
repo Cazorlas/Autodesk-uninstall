@@ -262,3 +262,35 @@ Describe 'T8 selected no-command packages in flow' {
         Assert-MockCalled Write-Host -ModuleName AutodeskCleaner -Scope It -Times 1 -Exactly -ParameterFilter { $Object -like '*AutoCAD 2024 - English*No uninstall command*' }
     }
 }
+
+Describe 'Preview of products that must be removed by hand' {
+    BeforeEach {
+        foreach ($name in @('Invoke-AdskProcess', 'Stop-AdskProcess', 'Move-AdskItem', 'Remove-AdskRegistryKey', 'Export-AdskRegistryKey')) {
+            Mock $name { throw 'unexpected change' } -ModuleName AutodeskCleaner
+        }
+        $global:HostLines = @()
+        Mock Write-Host { $global:HostLines += [string]$Object } -ModuleName AutodeskCleaner
+        Mock Start-Transcript {} -ModuleName AutodeskCleaner
+        Mock Stop-Transcript {} -ModuleName AutodeskCleaner
+        Mock Get-AdskProcessByPath { @() } -ModuleName AutodeskCleaner
+        Mock Get-AdskService { @() } -ModuleName AutodeskCleaner
+        Mock Test-AdskPath { $true } -ModuleName AutodeskCleaner
+        Mock Test-AdskReinstallReadiness { @() } -ModuleName AutodeskCleaner
+        Mock Get-AdskRegistryRows {
+            foreach ($entry in @(@('p1', 'Autodesk Inventor 2025', 'C:\Program Files\Autodesk\Inventor 2025\setup.exe /uninstall', 'C:\Program Files\Autodesk\Inventor 2025'),
+                @('p2', 'Autodesk Licensing', 'C:\Program Files\Autodesk\AdODIS\V1\Installer.exe -i uninstall', $null))) {
+                [pscustomobject]@{ Hive = 'HKLM'; View = '64'; KeyName = $entry[0]; DisplayName = $entry[1]; DisplayVersion = '1'; Publisher = 'Autodesk'
+                    UninstallString = $entry[2]; QuietUninstallString = $null; SystemComponent = $null; WindowsInstaller = $null; InstallLocation = $entry[3]; ParentKeyName = $null }
+            }
+        } -ModuleName AutodeskCleaner
+    }
+
+    It 'says that Licensing, ODIS and shared components stay, and keeps the product folder' {
+        $summary = Invoke-AdskCleanerFlow -All -LogRoot $TestDrive -Confirm { $true }
+        @($global:HostLines | Where-Object { $_ -match 'Licensing/ODIS' -and $_ -match 'Autodesk Inventor 2025' }).Count | Should Be 1
+        $summary.Plan.SharedRemoved | Should Be $false
+        @($summary.Plan.Steps).Count | Should Be 0
+        @($summary.Remnants).Count | Should Be 0
+        (Get-Content (Join-Path $summary.LogDir 'summary.txt') -Raw -Encoding UTF8) | Should Match 'SharedBlockedBy: Autodesk Inventor 2025'
+    }
+}

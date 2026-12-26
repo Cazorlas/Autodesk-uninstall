@@ -28,11 +28,18 @@
         }
     }
     Write-Host "SharedRemoved: $($plan.SharedRemoved) | DryRun: $(-not $Execute)"
+    if (@($plan.SharedBlockedBy).Count) {
+        Write-Host "Giữ lại Licensing/ODIS và thành phần dùng chung vì phải gỡ tay: $($plan.SharedBlockedBy -join '; ')"
+    } elseif ($plan.SharedRemoved) {
+        Write-Host 'Licensing/ODIS và thành phần dùng chung chỉ được gỡ sau khi mọi sản phẩm ở trên đã gỡ xong; còn mục bị bỏ qua hoặc gỡ lỗi thì giữ lại.'
+    }
     $result = $null
     $remnants = @()
     $cleanup = @()
     $aborted = $false
-    $selectedNoCommand = @($plan.Skipped | Where-Object { $_.Package.Kind -eq 'None' } | ForEach-Object { $_.Package })
+    # Selected packages without a usable command: hidden ones go with their bundle, the others stay until removed by hand.
+    $selectedNoCommand = @($plan.Skipped | ForEach-Object { $_.Package })
+    $goesWithBundle = @($plan.Skipped | Where-Object { $_.RemovedWithBundle } | ForEach-Object { $_.Package.Id })
     $selectedPackages = @($plan.Steps | ForEach-Object { $_.Package }) + $selectedNoCommand
     # Only the product's own folder: a shared InstallLocation (D:\Apps, C:\Windows) would match unrelated processes.
     $keptPackages = @($plan.Kept | ForEach-Object { $_.Package })
@@ -58,6 +65,9 @@
     }
     if (-not $aborted) {
         $result = Invoke-AdskRemovalPlan -Plan $plan -LogDir $logDir -DryRun:(-not $Execute)
+        foreach ($step in @($result.Steps | Where-Object { $_.Status -in @('Skipped', 'Failed', 'TimedOut') })) {
+            Write-Host ('{0}: {1} | {2}' -f $step.Status, $step.Step.Package.DisplayName, $step.Reason)
+        }
         $remaining = @(Get-AdskPackage)
         $removed = @($selectedPackages | Select-Object Group, Year -Unique | Where-Object {
             $pair = $_
@@ -67,7 +77,8 @@
         $removedNoCommand = @($selectedNoCommand | Where-Object {
             $package = $_
             $groupSucceeded = @($removed | Where-Object { $_.Group -eq $package.Group -and $_.Year -eq $package.Year }).Count -gt 0
-            $groupSucceeded -and (-not $Execute -or @($remaining | Where-Object { $_.Id -eq $package.Id }).Count -eq 0)
+            $gone = if ($Execute) { @($remaining | Where-Object { $_.Id -eq $package.Id }).Count -eq 0 } else { $goesWithBundle -contains $package.Id }
+            $groupSucceeded -and $gone
         })
         if (-not $Execute) {
             $removedPackages = @($plan.Steps.Package) + $removedNoCommand
@@ -106,6 +117,7 @@
     $report = @(
         "RunId: $runId", "LogDir: $logDir", "DryRun: $(-not $Execute)", "Aborted: $aborted",
         "RebootRequired: $($summary.RebootRequired)", "SharedRemoved: $($plan.SharedRemoved)",
+        "SharedBlockedBy: $($plan.SharedBlockedBy -join '; ')",
         'Steps:', ($plan.Steps | Select-Object Order, @{n='Product';e={$_.Package.DisplayName}}, Action, Reason | Format-Table -AutoSize | Out-String -Width 240),
         'Kept:', ($plan.Kept | Format-List * | Out-String -Width 240),
         'Skipped:', ($plan.Skipped | Format-List * | Out-String -Width 240),
