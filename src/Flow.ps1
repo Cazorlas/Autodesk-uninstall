@@ -1,4 +1,16 @@
-﻿function Invoke-AdskCleanerFlow {
+﻿function Write-AdskRemnantList {
+    # One line per item: a table would cut long paths in a narrow console.
+    param([string]$Title, [AllowEmptyCollection()][object[]]$Remnant = @(), [AllowEmptyCollection()][object[]]$Held = @())
+    Write-Host $Title
+    if (-not $Remnant.Count) { Write-Host '(không có)' }
+    foreach ($item in $Remnant) {
+        Write-Host ('{0} | {1}{2}{3}' -f $item.Path, $item.Kind, $(if ($item.UserData) { ' | dữ liệu người dùng' }), $(if ($item.Condition) { " | $($item.Condition)" }))
+    }
+    if ($Held.Count) { Write-Host 'Giữ lại:' }
+    foreach ($item in $Held) { Write-Host ('{0} | {1}' -f $item.Path, $item.Reason) }
+}
+
+function Invoke-AdskCleanerFlow {
     param(
         [string[]]$Group,
         [int[]]$Year,
@@ -20,7 +32,7 @@
     if ($Year) { $planOptions.Year = $Year }
     $plan = New-AdskRemovalPlan @planOptions
     Write-Host 'Kế hoạch gỡ cài đặt (Steps):'
-    $plan.Steps | Select-Object Order, @{n='Product';e={$_.Package.DisplayName}}, Action, Reason | Format-Table -AutoSize | Out-Host
+    foreach ($step in $plan.Steps) { Write-Host ('{0}. {1} | {2} | {3}' -f $step.Order, $step.Action, $step.Package.DisplayName, $step.Reason) }
     foreach ($section in @('Kept', 'Skipped')) {
         Write-Host "${section}:"
         foreach ($entry in $plan.$section) {
@@ -36,6 +48,7 @@
     $result = $null
     $remnants = @()
     $cleanup = @()
+    $held = New-Object System.Collections.ArrayList
     $aborted = $false
     # Selected packages without a usable command: hidden ones go with their bundle, the others stay until removed by hand.
     $selectedNoCommand = @($plan.Skipped | ForEach-Object { $_.Package })
@@ -55,12 +68,30 @@
         })
     $running = @($probePaths | ForEach-Object { Get-AdskProcessByPath -Path $_ } | Sort-Object Id -Unique)
     if ($running.Count) {
-        $running | Select-Object Id, Path | Format-Table -AutoSize | Out-Host
+        Write-Host 'Tiến trình đang chạy trong thư mục sản phẩm được chọn:'
+        foreach ($process in $running) { Write-Host ('{0} | {1}' -f $process.Id, $process.Path) }
+    }
+    if ($Execute) {
+        # Everything the run may change is on screen before the question; -Confirm (or -Yes) never answers it.
+        $leaving = @($plan.Steps | ForEach-Object { $_.Package }) + @($selectedNoCommand | Where-Object { $goesWithBundle -contains $_.Id })
+        $staying = $keptPackages + @($selectedNoCommand | Where-Object { $goesWithBundle -notcontains $_.Id })
+        $planned = @(Get-AdskRemnant -Projection -Packages $staying -Removed @($leaving | Select-Object Group, Year -Unique) -RemovedPackages $leaving -IncludeUserData:$IncludeUserData -InfrastructureRemoved:($plan.SharedRemoved -and $staying.Count -eq 0) -Held $held)
+        Write-AdskRemnantList -Title 'Thư mục và khóa sẽ dọn sau khi gỡ (chỉ khi vẫn còn và không còn ai dùng):' -Remnant $planned -Held $held
+        $held.Clear()
+        if ((Read-Host 'Nhập GO để chạy thật đúng kế hoạch ở trên') -cne 'GO') {
+            Write-Host 'Đã hủy; chưa gỡ sản phẩm nào.'
+            $aborted = $true
+        }
+    }
+    if ($running.Count -and -not $aborted) {
         if (-not (& $Confirm 'Đóng các tiến trình trong thư mục sản phẩm được chọn?')) {
             Write-Host 'Đã hủy; chưa gỡ sản phẩm nào.'
             $aborted = $true
         } elseif ($Execute) {
-            foreach ($process in $running) { Stop-AdskProcess -Id $process.Id }
+            # Some may have closed while the question was open, and a process that was not listed is left alone.
+            $listed = @($running | ForEach-Object { '{0}|{1}' -f $_.Id, $_.Path })
+            $probePaths | ForEach-Object { Get-AdskProcessByPath -Path $_ } | Sort-Object Id -Unique |
+                Where-Object { $listed -contains ('{0}|{1}' -f $_.Id, $_.Path) } | ForEach-Object { Stop-AdskProcess -Id $_.Id }
         }
     }
     if (-not $aborted) {
@@ -97,21 +128,29 @@
         # A timed-out installer may still be running; do not move its files.
         if (-not $result.Stopped) {
             $infra = $plan.SharedRemoved -and @($result.FailedGroups).Count -eq 0 -and $remaining.Count -eq 0
-            $remnants = @(Get-AdskRemnant -Packages $remaining -Removed $removed -RemovedPackages $removedPackages -IncludeUserData:$IncludeUserData -InfrastructureRemoved:$infra)
-            Write-Host 'Phần dư có thể chuyển vào quarantine:'
-            $remnants | Format-Table Path, Kind, Group, Year, UserData -AutoSize | Out-Host
+            $remnants = @(Get-AdskRemnant -Packages $remaining -Removed $removed -RemovedPackages $removedPackages -IncludeUserData:$IncludeUserData -InfrastructureRemoved:$infra -Projection:(-not $Execute) -Held $held)
+            if ($Execute) {
+                foreach ($item in @($remnants | Where-Object { $planned.Path -notcontains $_.Path })) {
+                    $null = $held.Add([pscustomobject]@{ Path = $item.Path; Group = $item.Group; Year = $item.Year; Reason = 'not in the plan that was shown before GO' })
+                }
+                $remnants = @($remnants | Where-Object { $planned.Path -contains $_.Path })
+            }
+            Write-AdskRemnantList -Title 'Phần dư có thể chuyển vào quarantine:' -Remnant $remnants -Held $held
             if ($remnants.Count -and (& $Confirm 'Chuyển phần dư đã liệt kê vào quarantine?')) {
                 $cleanup = @(Invoke-AdskRemnantCleanup -Remnant $remnants -RunId $runId -DryRun:(-not $Execute))
                 $cleanup | Format-Table -AutoSize | Out-Host
             }
         }
     }
-    $findings = @(Test-AdskReinstallReadiness)
-    Write-Host 'Kiểm tra sẵn sàng cài lại:'
-    $findings | Format-List Severity, Code, Message, Target, Fix | Out-Host
+    $findings = @()
+    if (-not $aborted) {
+        $findings = @(Test-AdskReinstallReadiness)
+        Write-Host 'Kiểm tra sẵn sàng cài lại:'
+        $findings | Format-List Severity, Code, Message, Target, Fix | Out-Host
+    }
     $summary = [pscustomobject]@{
         RunId = $runId; LogDir = $logDir; Plan = $plan; Result = $result
-        Remnants = $remnants; Cleanup = $cleanup; Findings = $findings
+        Remnants = $remnants; Held = @($held); Cleanup = $cleanup; Findings = $findings
         RebootRequired = [bool]($result.RebootRequired -or @($findings | Where-Object Code -eq 'PendingReboot').Count)
     }
     $report = @(
@@ -123,6 +162,7 @@
         'Skipped:', ($plan.Skipped | Format-List * | Out-String -Width 240),
         'Result:', ($result | Format-List * | Out-String -Width 240),
         'Remnants:', ($remnants | Format-List * | Out-String -Width 240),
+        'Held:', ($held | Format-List * | Out-String -Width 240),
         'Cleanup:', ($cleanup | Format-List * | Out-String -Width 240),
         'Findings:', ($findings | Format-List * | Out-String -Width 240)
     )

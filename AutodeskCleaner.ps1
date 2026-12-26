@@ -55,7 +55,7 @@ function Invoke-ConsoleAction {
 function Invoke-SelectedFlow {
     param([string[]]$SelectedGroup, [int[]]$SelectedYear, [switch]$Everything)
     if ($Everything -and -not (& $script:confirmAction 'Xác nhận lần hai: chọn gỡ toàn bộ Autodesk và thành phần dùng chung đủ điều kiện?')) { return }
-    if (-not $script:preview -and (Read-Host 'Nhập GO để chạy thật') -cne 'GO') { Write-Host 'Đã hủy.'; return }
+    # The flow prints the full plan first and then asks for GO itself.
     $summary = Invoke-AdskCleanerFlow -Group $SelectedGroup -Year $SelectedYear -All:$Everything -Execute:(-not $script:preview) -IncludeUserData:$IncludeUserData -IncludeThirdParty:$IncludeThirdParty -LogRoot $script:logRoot -Confirm $script:confirmAction
     Write-Host "Báo cáo: $($summary.LogDir)\summary.txt"
     if ($summary.RebootRequired) { Write-Host 'Khởi động lại máy trước khi cài lại' }

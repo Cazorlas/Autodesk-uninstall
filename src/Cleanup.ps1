@@ -145,8 +145,9 @@ function Get-AdskFolderHolder {
 
 function Get-AdskRemnant {
     # -Held (an ArrayList) receives the existing folders that stay, each with its reason.
+    # -Projection is for a plan that has not run yet: a folder with a service in it is listed with a Condition.
     param([AllowEmptyCollection()][object[]]$Packages = @(), [AllowEmptyCollection()][object[]]$Removed = @(),
-        [switch]$IncludeUserData, [switch]$InfrastructureRemoved,
+        [switch]$IncludeUserData, [switch]$InfrastructureRemoved, [switch]$Projection,
         [AllowEmptyCollection()][object[]]$RemovedPackages = @(),
         [System.Collections.ArrayList]$Held = (New-Object System.Collections.ArrayList))
     $catalog = @(Get-AdskRemnantCatalog -InfrastructureRemoved:$InfrastructureRemoved -Packages $Packages)
@@ -189,11 +190,15 @@ function Get-AdskRemnant {
             })
             if ($sibling.Count) { $reason = "same product and year still installed: $($sibling[0].DisplayName)" }
         }
+        $condition = $null
         if (-not $reason -and $item.Kind -eq 'Folder' -and @($serviceExecutables | Where-Object {
             $_.StartsWith($item.Path + '\', [StringComparison]::OrdinalIgnoreCase)
-        }).Count) { $reason = 'a registered service still runs from this folder' }
+        }).Count) {
+            if ($Projection) { $condition = 'only if the service in it is gone after the uninstall' }
+            else { $reason = 'a registered service still runs from this folder' }
+        }
         if (-not $reason) { $reason = Get-AdskFolderHolder -Path $item.Path -Group $item.Group -Year $item.Year -Packages $Packages }
-        if (-not $reason) { $item }
+        if (-not $reason) { $item | Add-Member -NotePropertyName Condition -NotePropertyValue $condition -Force -PassThru }
         else { $null = $Held.Add([pscustomobject]@{ Path = $item.Path; Group = $item.Group; Year = $item.Year; Reason = $reason }) }
     }
     foreach ($item in $unrecognized) {
