@@ -109,6 +109,14 @@ Describe 'T6 flow path and remnant scope' {
         Assert-MockCalled Get-AdskProcessByPath -ModuleName AutodeskCleaner -Scope It -Times 1 -Exactly -ParameterFilter { $Path -eq 'D:\Program Files\Autodesk\Revit 2025' }
     }
 
+    It 'never looks for processes to close under a shared install location' {
+        foreach ($location in @('D:\Apps', 'D:\Projects', 'C:\Windows')) {
+            $global:T6Packages[1].InstallLocation = $location
+            $null = Invoke-AdskCleanerFlow -Group Revit -Year 2025 -LogRoot $TestDrive -Confirm { $false }
+        }
+        Assert-MockCalled Get-AdskProcessByPath -ModuleName AutodeskCleaner -Scope It -Times 0 -Exactly
+    }
+
     It 'never probes an equal kept location or its parent' {
         $global:T6Packages[1].InstallLocation = 'D:\Program Files\Autodesk\Revit 2024\'
         foreach ($location in @('D:\Program Files\Autodesk\\Revit 2024\', 'D:\Program Files\Autodesk\Revit 2024\AddIns\X\')) {

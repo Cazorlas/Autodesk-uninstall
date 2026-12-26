@@ -34,15 +34,17 @@
     $aborted = $false
     $selectedNoCommand = @($plan.Skipped | Where-Object { $_.Package.Kind -eq 'None' } | ForEach-Object { $_.Package })
     $selectedPackages = @($plan.Steps | ForEach-Object { $_.Package }) + $selectedNoCommand
-    $probePaths = @($selectedPackages.InstallLocation | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-        ForEach-Object { ConvertTo-AdskNormalizedPath -Path $_ } | Sort-Object -Unique | Where-Object {
+    # Only the product's own folder: a shared InstallLocation (D:\Apps, C:\Windows) would match unrelated processes.
+    $keptPackages = @($plan.Kept | ForEach-Object { $_.Package })
+    $probePaths = @($selectedPackages | Where-Object { Test-AdskProductFolder -Path $_.InstallLocation -Package $_ } |
+        ForEach-Object { ConvertTo-AdskNormalizedPath -Path $_.InstallLocation } | Sort-Object -Unique | Where-Object {
             $candidate = $_
-            $inUse = @(foreach ($kept in $plan.Kept) {
-                if (Test-AdskProtectedRoot -Path $kept.Package.InstallLocation) { continue }
-                $installed = ConvertTo-AdskNormalizedPath -Path $kept.Package.InstallLocation
-                if ($installed -eq $candidate -or $installed.StartsWith($candidate + '\', [StringComparison]::OrdinalIgnoreCase)) { $kept }
-            }).Count -gt 0
-            -not (Test-AdskProtectedRoot -Path $candidate) -and -not $inUse
+            $owner = $selectedPackages | Where-Object { $_.InstallLocation -and (ConvertTo-AdskNormalizedPath -Path $_.InstallLocation) -eq $candidate -and $null -ne $_.Year } | Select-Object -First 1
+            # Revit or Navisworks never run from the AutoCAD folder; Civil 3D and unknown products can.
+            $possibleUsers = @($keptPackages | Where-Object { -not (Test-AdskProtectedRoot -Path $_.InstallLocation) -or $_.Group -in @('Civil3D', 'Other') })
+            $holder = Get-AdskFolderHolder -Path $candidate -Group $owner.Group -Year $owner.Year -Packages $possibleUsers
+            if ($holder) { Write-Host "Không đóng tiến trình trong ${candidate}: $holder" }
+            -not $holder
         })
     $running = @($probePaths | ForEach-Object { Get-AdskProcessByPath -Path $_ } | Sort-Object Id -Unique)
     if ($running.Count) {

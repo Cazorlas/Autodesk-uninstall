@@ -94,27 +94,80 @@ function Assert-AdskRemnantPath {
     }
 }
 
+function Test-AdskProductFolder {
+    # An InstallLocation is only what the installer wrote: it can name a shared folder such as D:\Apps. It counts as the
+    # product's own folder only when the folder name itself is the product name with its year.
+    param([string]$Path, [Parameter(Mandatory = $true)][psobject]$Package)
+    if ($Package.ThirdParty -or $Package.Group -in @('Shared', 'Infrastructure')) { return $false }
+    if ((Test-AdskProtectedRoot -Path $Path) -or $Path -match '(?:^|[\\/])\.\.(?:[\\/]|$)') { return $false }
+    $normalized = ConvertTo-AdskNormalizedPath -Path $Path
+    if ($normalized -notmatch '^[A-Za-z]:\\' -or $normalized -match '^[A-Za-z]:\\(?:Windows|Users)(?:\\|$)') { return $false }
+    $leaf = $normalized.Substring($normalized.LastIndexOf('\') + 1)
+    if ($Package.Group -eq 'DesktopConnector') { return $leaf -eq 'Desktop Connector' }
+    if ($null -eq $Package.Year) { return $false }
+    $names = switch ($Package.Group) {
+        'Revit' { 'Revit {0}' }
+        'AutoCAD' { 'AutoCAD {0}' }
+        'Navisworks' { 'Navisworks Manage {0}', 'Navisworks Simulate {0}', 'Navisworks Freedom {0}', 'Navisworks Exporters {0}' }
+        'Civil3D' { 'Civil 3D {0}' }
+        'Inventor' { 'Inventor {0}' }
+        '3dsMax' { '3ds Max {0}' }
+        'Maya' { 'Maya{0}', 'Maya {0}' }
+    }
+    $names = @($names | ForEach-Object { $_ -f $Package.Year })
+    $displayName = ([string]$Package.DisplayName -replace '\bAutodesk\s+', '').Trim()
+    if ($displayName -match '[a-z]' -and $displayName -match "\b$($Package.Year)\b") { $names += $displayName }
+    $names -contains $leaf
+}
+
+function Get-AdskFolderHolder {
+    # Returns why a remaining package may still use the folder, or nothing. A package with no install location, or only an
+    # Autodesk root, could be anywhere: AutoCAD verticals such as Civil 3D run from the AutoCAD folder of the same year.
+    param([Parameter(Mandatory = $true)][string]$Path, [string]$Group, [AllowNull()][object]$Year,
+        [AllowEmptyCollection()][object[]]$Packages = @())
+    foreach ($package in $Packages) {
+        if (-not (Test-AdskProtectedRoot -Path $package.InstallLocation)) {
+            $installed = ConvertTo-AdskNormalizedPath -Path $package.InstallLocation
+            if ($installed -eq $Path -or $installed.StartsWith($Path + '\', [StringComparison]::OrdinalIgnoreCase) -or
+                $Path.StartsWith($installed + '\', [StringComparison]::OrdinalIgnoreCase)) { return "in use by $($package.DisplayName)" }
+            continue
+        }
+        if ($package.Role -eq 'DevTool' -or ($package.Group -in @('Shared', 'Infrastructure') -and -not $package.ThirdParty)) { continue }
+        if ($null -eq $package.Year) {
+            $possible = $package.Group -eq 'Other' -or ($Group -eq 'AutoCAD' -and $package.Group -eq 'Civil3D') -or
+                ($package.Group -eq $Group -and $package.ThirdParty -and [string]::IsNullOrWhiteSpace($package.Publisher))
+        } else {
+            $possible = $package.Year -eq $Year -and ($Group -eq 'AutoCAD' -or $package.Group -in @($Group, 'Other'))
+        }
+        if ($possible) { return "may be used by $($package.DisplayName), which has no usable install location" }
+    }
+}
+
 function Get-AdskRemnant {
+    # -Held (an ArrayList) receives the existing folders that stay, each with its reason.
     param([AllowEmptyCollection()][object[]]$Packages = @(), [AllowEmptyCollection()][object[]]$Removed = @(),
         [switch]$IncludeUserData, [switch]$InfrastructureRemoved,
-        [AllowEmptyCollection()][object[]]$RemovedPackages = @())
+        [AllowEmptyCollection()][object[]]$RemovedPackages = @(),
+        [System.Collections.ArrayList]$Held = (New-Object System.Collections.ArrayList))
     $catalog = @(Get-AdskRemnantCatalog -InfrastructureRemoved:$InfrastructureRemoved -Packages $Packages)
     $serviceExecutables = @(foreach ($service in Get-AdskService) {
         $exe = (Split-AdskCommand -Command $service.PathName).Exe
         if (-not [string]::IsNullOrWhiteSpace($exe)) { ConvertTo-AdskNormalizedPath -Path $exe }
     })
+    $unrecognized = @()
     foreach ($package in $RemovedPackages) {
         if (-not @($Removed | Where-Object { $_.Group -eq $package.Group -and $_.Year -eq $package.Year }).Count) { continue }
         if (Test-AdskProtectedRoot -Path $package.InstallLocation) { continue }
-        $catalog += [pscustomobject]@{ Path = (ConvertTo-AdskNormalizedPath -Path $package.InstallLocation)
+        Assert-AdskRemnantPath $package.InstallLocation
+        $entry = [pscustomobject]@{ Path = (ConvertTo-AdskNormalizedPath -Path $package.InstallLocation)
             Kind = 'Folder'; Group = $package.Group; Year = $package.Year; UserData = $false
-            Reason = 'install location of removed package' }
+            Reason = 'install location of removed package'; Product = $package.DisplayName }
+        if (Test-AdskProductFolder -Path $package.InstallLocation -Package $package) { $catalog += $entry }
+        else { $unrecognized += $entry }
     }
     $seen = @{}
     foreach ($item in $catalog) {
-        Assert-AdskRemnantPath $item.Path
-        $item.Path = ConvertTo-AdskNormalizedPath -Path $item.Path
-        if ($seen.ContainsKey($item.Path)) { continue }
+        $reason = $null
         if ($item.Group -eq 'Infrastructure') {
             if (-not $InfrastructureRemoved -or @($Packages).Count -gt 0) { continue }
             # No ARP uninstall evidence means these reinstall-critical components stay in place.
@@ -123,26 +176,31 @@ function Get-AdskRemnant {
             elseif ($item.Path -match '\\(?:AdskLicensing|AdskLicensingService)$') { $component = 'Licensing' }
             if ($component -and -not @($RemovedPackages | Where-Object {
                 $_.Group -eq 'Infrastructure' -and $_.Kind -ne 'None' -and $_.DisplayName -match $component
-            }).Count) { continue }
-        } else {
-            if (-not @($Removed | Where-Object { $_.Group -eq $item.Group -and $_.Year -eq $item.Year }).Count) { continue }
-            if (@($Packages | Where-Object {
-                $_.Group -eq $item.Group -and $_.Year -eq $item.Year -and -not $_.ThirdParty -and $_.Role -ne 'DevTool'
-            }).Count) { continue }
-        }
+            }).Count) { $reason = 'no uninstall entry for this component; needed for a reinstall' }
+        } elseif (-not @($Removed | Where-Object { $_.Group -eq $item.Group -and $_.Year -eq $item.Year }).Count) { continue }
         if ($item.UserData -and -not $IncludeUserData) { continue }
-        if ($item.Kind -eq 'Folder' -and @($serviceExecutables | Where-Object {
-            $_.StartsWith($item.Path + '\', [StringComparison]::OrdinalIgnoreCase)
-        }).Count) { continue }
-        $inUse = $false
-        foreach ($package in $Packages) {
-            if (Test-AdskProtectedRoot -Path $package.InstallLocation) { continue }
-            $installed = ConvertTo-AdskNormalizedPath -Path $package.InstallLocation
-            $candidate = $item.Path.TrimEnd('\')
-            if ($installed -eq $candidate -or $installed.StartsWith($candidate + '\', [StringComparison]::OrdinalIgnoreCase) -or
-                $candidate.StartsWith($installed + '\', [StringComparison]::OrdinalIgnoreCase)) { $inUse = $true; break }
+        Assert-AdskRemnantPath $item.Path
+        $item.Path = ConvertTo-AdskNormalizedPath -Path $item.Path
+        if ($seen.ContainsKey($item.Path) -or -not (Test-AdskPath -Path $item.Path)) { continue }
+        $seen[$item.Path] = $true
+        if (-not $reason -and $item.Group -ne 'Infrastructure') {
+            $sibling = @($Packages | Where-Object {
+                $_.Group -eq $item.Group -and $_.Year -eq $item.Year -and -not $_.ThirdParty -and $_.Role -ne 'DevTool'
+            })
+            if ($sibling.Count) { $reason = "same product and year still installed: $($sibling[0].DisplayName)" }
         }
-        if (-not $inUse -and (Test-AdskPath -Path $item.Path)) { $seen[$item.Path] = $true; $item }
+        if (-not $reason -and $item.Kind -eq 'Folder' -and @($serviceExecutables | Where-Object {
+            $_.StartsWith($item.Path + '\', [StringComparison]::OrdinalIgnoreCase)
+        }).Count) { $reason = 'a registered service still runs from this folder' }
+        if (-not $reason) { $reason = Get-AdskFolderHolder -Path $item.Path -Group $item.Group -Year $item.Year -Packages $Packages }
+        if (-not $reason) { $item }
+        else { $null = $Held.Add([pscustomobject]@{ Path = $item.Path; Group = $item.Group; Year = $item.Year; Reason = $reason }) }
+    }
+    foreach ($item in $unrecognized) {
+        if ($seen.ContainsKey($item.Path) -or -not (Test-AdskPath -Path $item.Path)) { continue }
+        $seen[$item.Path] = $true
+        $null = $Held.Add([pscustomobject]@{ Path = $item.Path; Group = $item.Group; Year = $item.Year
+            Reason = "not recognized as the own folder of $($item.Product)" })
     }
 }
 
@@ -172,11 +230,11 @@ function Invoke-AdskRemnantCleanup {
         $errorText = $null
         try {
             Assert-AdskRemnantPath $item.Path
-            # Accept catalog entries and guarded install-location folders; registry keys still require the catalog.
+            # Accept catalog entries and install locations recognized as the product's own folder; registry keys still require the catalog.
             $allowed = @(Get-AdskRemnantCatalog -InfrastructureRemoved)
             if (-not @($allowed | Where-Object { (ConvertTo-AdskNormalizedPath -Path $_.Path) -eq (ConvertTo-AdskNormalizedPath -Path $item.Path) -and $_.Kind -eq $item.Kind }).Count -and
-                -not ($item.Kind -eq 'Folder' -and $item.Reason -eq 'install location of removed package' -and
-                    -not $item.UserData)) { throw 'Path is not a catalog remnant.' }
+                -not ($item.Kind -eq 'Folder' -and $item.Reason -eq 'install location of removed package' -and -not $item.UserData -and
+                    (Test-AdskProductFolder -Path $item.Path -Package ([pscustomobject]@{ Group = $item.Group; Year = $item.Year; DisplayName = $item.Product })))) { throw 'Path is not a catalog remnant.' }
             $destination = Get-AdskQuarantineDestination -Path $item.Path -RunId $RunId -QuarantineRoot $QuarantineRoot
             if ($DryRun) { $action = 'DryRun' }
             else {

@@ -325,16 +325,17 @@ Describe 'T8 service-owned folders and Desktop Connector remnants' {
     }
 
     It 'protects install-location folders using unquoted service paths with arguments and normalized casing' {
+        $global:ServicePath = 'd:\program files\autodesk\desktop connector\bin\service.exe --service'
         Mock Get-AdskService {
-            [pscustomobject]@{ Name = 'CustomService'; PathName = 'd:\program files\autodesk\custom connector\bin\service.exe --service' }
+            [pscustomobject]@{ Name = 'CustomService'; PathName = $global:ServicePath }
             [pscustomobject]@{ Name = 'EmptyService'; PathName = $null }
         } -ModuleName AutodeskCleaner
-        $package = [pscustomobject]@{ Group = 'DesktopConnector'; Year = $null; InstallLocation = 'D:\Program Files\Autodesk\Custom Connector\' }
+        $package = [pscustomobject]@{ Group = 'DesktopConnector'; Year = $null; InstallLocation = 'D:\Program Files\Autodesk\Desktop Connector\' }
         $items = @(Get-AdskRemnant -Removed @(@{ Group = 'DesktopConnector'; Year = $null }) -RemovedPackages @($package))
-        @($items | Where-Object Path -eq 'D:\Program Files\Autodesk\Custom Connector').Count | Should Be 0
-        $package.InstallLocation = 'D:\Program Files\Autodesk\Custom Connect'
+        @($items | Where-Object Path -eq 'D:\Program Files\Autodesk\Desktop Connector').Count | Should Be 0
+        $global:ServicePath = 'd:\program files\autodesk\desktop connector tools\bin\service.exe --service'
         $items = @(Get-AdskRemnant -Removed @(@{ Group = 'DesktopConnector'; Year = $null }) -RemovedPackages @($package))
-        @($items | Where-Object Path -eq 'D:\Program Files\Autodesk\Custom Connect').Count | Should Be 1
+        @($items | Where-Object Path -eq 'D:\Program Files\Autodesk\Desktop Connector').Count | Should Be 1
     }
 
     It 'never selects Desktop Connector workspaces even with IncludeUserData' {
@@ -368,5 +369,138 @@ Describe 'T8 registry export wrapper native paths' {
         }
         $global:T8RegCalls.Count | Should Be 3
         foreach ($call in $global:T8RegCalls) { ($call -join '|') | Should BeExactly 'export|HKLM\Software\X|X.reg|/y' }
+    }
+}
+
+Describe 'Install locations must be the own folder of the product' {
+    BeforeEach {
+        Mock Get-AdskService { @() } -ModuleName AutodeskCleaner
+        Mock Test-AdskPath { $Path -notmatch 'Quarantine' } -ModuleName AutodeskCleaner
+        Mock Get-AdskRemnantCatalog { @() } -ModuleName AutodeskCleaner
+        Mock New-AdskDirectory { throw 'unexpected write' } -ModuleName AutodeskCleaner
+        Mock Move-AdskItem { throw 'unexpected move' } -ModuleName AutodeskCleaner
+        $shared = @('D:\Apps', 'D:\Apps\', 'D:\Projects', 'C:\Windows', 'C:\Windows\System32', 'C:\Program Files\Common Files',
+            'D:\Software\CAD', 'D:\Program Files\Autodesk', 'D:\', 'C:\Users\sample-user\Documents\Revit 2025', 'C:\Windows\Revit 2025',
+            'D:\Projects\Revit 2025 jobs', 'D:\Projects\Revit', 'D:\Projects\2025', 'D:\Program Files\Autodesk\Revit 2024',
+            'D:\Program Files\Autodesk\Revit 20250', 'D:\Program Files\Autodesk\AutoCAD 2025', 'D:\Revit 2025\..\Projects', '\\server\share\Revit 2025')
+        $package = [pscustomobject]@{ Group = 'Revit'; Year = 2025; DisplayName = 'Autodesk Revit 2025'; ThirdParty = $false; InstallLocation = $null }
+        $removed = @(@{ Group = 'Revit'; Year = 2025 })
+    }
+
+    It 'refuses shared, parent, system, profile and other-year folders' {
+        foreach ($path in $shared) {
+            if (Test-AdskProductFolder -Path $path -Package $package) { throw "Accepted $path" }
+        }
+    }
+
+    It 'accepts the folders that carry the product name and year' {
+        foreach ($case in @(
+            @('Revit', 2025, 'Autodesk Revit 2025', 'D:\Program Files\Autodesk\\Revit 2025\'),
+            @('Revit', 2025, 'Autodesk Revit 2025', 'E:\Apps\Revit 2025'),
+            @('Revit', 2025, 'Batch Print for Autodesk Revit 2025', 'D:\Program Files\Autodesk\Batch Print for Revit 2025'),
+            @('Revit', 2025, 'Autodesk Steel Connections Core Content for Revit 2025', 'D:\Program Files\Autodesk\Revit 2025\'),
+            @('AutoCAD', 2024, 'AutoCAD 2024 - English', 'D:\Program Files\Autodesk\AutoCAD 2024\'),
+            @('Navisworks', 2024, 'Autodesk Navisworks Manage 2024', 'D:\Program Files\Autodesk\Navisworks Manage 2024'),
+            @('Maya', 2025, 'Autodesk Maya 2025', 'C:\Program Files\Autodesk\Maya2025'),
+            @('DesktopConnector', $null, 'Autodesk Desktop Connector', 'C:\Program Files\Autodesk\Desktop Connector'))) {
+            $candidate = [pscustomobject]@{ Group = $case[0]; Year = $case[1]; DisplayName = $case[2]; ThirdParty = $false }
+            if (-not (Test-AdskProductFolder -Path $case[3] -Package $candidate)) { throw "Refused $($case[3])" }
+        }
+    }
+
+    It 'refuses year-less products and third-party entries even when the name matches' {
+        $package.Year = $null
+        Test-AdskProductFolder -Path 'D:\Program Files\Autodesk\Revit 2025' -Package $package | Should Be $false
+        $package.Year = 2025
+        $package.ThirdParty = $true
+        Test-AdskProductFolder -Path 'D:\Program Files\Autodesk\Revit 2025' -Package $package | Should Be $false
+    }
+
+    It 'never selects a shared install location and explains why it stays' {
+        foreach ($path in @('D:\Apps', 'D:\Projects', 'C:\Windows', 'D:\Software\CAD')) {
+            $package.InstallLocation = $path
+            $held = New-Object System.Collections.ArrayList
+            @(Get-AdskRemnant -Removed $removed -RemovedPackages @($package) -Held $held).Count | Should Be 0
+            $held.Count | Should Be 1
+            $held[0].Path | Should BeExactly $path
+            $held[0].Reason | Should Match 'not recognized as the own folder'
+        }
+    }
+
+    It 'refuses to move a shared folder even when it is handed over as a remnant' {
+        foreach ($path in @('D:\Apps', 'D:\Projects', 'C:\Windows', 'D:\Software\CAD')) {
+            $item = [pscustomobject]@{ Path = $path; Kind = 'Folder'; Group = 'Revit'; Year = 2025; UserData = $false
+                Reason = 'install location of removed package'; Product = 'Autodesk Revit 2025' }
+            (Invoke-AdskRemnantCleanup -Remnant $item -RunId r1).Action | Should BeExactly 'Failed'
+        }
+        Assert-MockCalled Move-AdskItem -ModuleName AutodeskCleaner -Scope It -Times 0 -Exactly
+    }
+
+    It 'still accepts the own folder of an add-on through selection and quarantine preview' {
+        $package.DisplayName = 'Batch Print for Autodesk Revit 2025'
+        $package.InstallLocation = 'D:\Program Files\Autodesk\Batch Print for Revit 2025\'
+        $items = @(Get-AdskRemnant -Removed $removed -RemovedPackages @($package))
+        $items.Count | Should Be 1
+        (Invoke-AdskRemnantCleanup -Remnant $items -RunId r1 -DryRun).Action | Should BeExactly 'DryRun'
+    }
+}
+
+Describe 'AutoCAD folder shared with a kept product' {
+    BeforeEach {
+        Mock Get-AdskService { @() } -ModuleName AutodeskCleaner
+        Mock Test-AdskPath { $true } -ModuleName AutodeskCleaner
+        $removed = @(@{ Group = 'AutoCAD'; Year = 2024 })
+        $autocad = [pscustomobject]@{ Group = 'AutoCAD'; Year = 2024; DisplayName = 'AutoCAD 2024 - English'; Publisher = 'Autodesk'; ThirdParty = $false; Role = 'Main'; InstallLocation = 'D:\Program Files\Autodesk\AutoCAD 2024\' }
+        $kept = [pscustomobject]@{ Group = 'Civil3D'; Year = 2024; DisplayName = 'Autodesk Civil 3D 2024'; Publisher = 'Autodesk, Inc.'; ThirdParty = $false; Role = 'Main'; InstallLocation = $null }
+        $held = New-Object System.Collections.ArrayList
+    }
+
+    It 'keeps every AutoCAD folder when a same-year product has no usable install location' {
+        foreach ($location in @($null, '', 'D:\Program Files\Autodesk', 'C:\Program Files\Autodesk\')) {
+            $kept.InstallLocation = $location
+            $held.Clear()
+            @(Get-AdskRemnant -Packages @($kept) -Removed $removed -RemovedPackages @($autocad) -IncludeUserData -Held $held).Count | Should Be 0
+            foreach ($path in @('D:\Program Files\Autodesk\AutoCAD 2024', "$env:ProgramFiles\Autodesk\AutoCAD 2024")) {
+                @($held | Where-Object { $_.Path -eq $path -and $_.Reason -match 'Civil 3D 2024' }).Count | Should Be 1
+            }
+        }
+    }
+
+    It 'applies to other product groups and to year-less products with an unknown host' {
+        foreach ($case in @(@('Other', 2024, 'Autodesk Advance Steel 2024'), @('Revit', 2024, 'Autodesk Revit 2024'),
+            @('Civil3D', $null, 'Autodesk Civil 3D Extension'), @('Other', $null, 'Autodesk Sample Toolset'))) {
+            $kept.Group = $case[0]; $kept.Year = $case[1]; $kept.DisplayName = $case[2]
+            @(Get-AdskRemnant -Packages @($kept) -Removed $removed -RemovedPackages @($autocad)).Count | Should Be 0
+        }
+    }
+
+    It 'keeps the folder when the kept product is registered inside it' {
+        $kept.InstallLocation = 'D:\Program Files\Autodesk\AutoCAD 2024\C3D\'
+        $items = @(Get-AdskRemnant -Packages @($kept) -Removed $removed -RemovedPackages @($autocad) -Held $held)
+        @($items | Where-Object Path -eq 'D:\Program Files\Autodesk\AutoCAD 2024').Count | Should Be 0
+        @($held | Where-Object { $_.Path -eq 'D:\Program Files\Autodesk\AutoCAD 2024' -and $_.Reason -match 'Civil 3D 2024' }).Count | Should Be 1
+    }
+
+    It 'still selects the folder when nothing can be using it' {
+        $kept.Year = 2025
+        @((Get-AdskRemnant -Packages @($kept) -Removed $removed -RemovedPackages @($autocad)) | Where-Object Path -eq 'D:\Program Files\Autodesk\AutoCAD 2024').Count | Should Be 1
+        $kept.Year = 2024
+        $kept.InstallLocation = 'D:\Program Files\Autodesk\Civil 3D 2024'
+        @((Get-AdskRemnant -Packages @($kept) -Removed $removed -RemovedPackages @($autocad)) | Where-Object Path -eq 'D:\Program Files\Autodesk\AutoCAD 2024').Count | Should Be 1
+        $kept.Group = 'Shared'; $kept.InstallLocation = $null
+        @((Get-AdskRemnant -Packages @($kept) -Removed $removed -RemovedPackages @($autocad)) | Where-Object Path -eq 'D:\Program Files\Autodesk\AutoCAD 2024').Count | Should Be 1
+    }
+
+    It 'keeps another product folder only for entries whose owner is unclear' {
+        $revit = @(@{ Group = 'Revit'; Year = 2025 })
+        $catalogPath = "$env:ProgramData\Autodesk\RVT 2025"
+        foreach ($case in @(@('Other', 2025, 'Autodesk'), @('Other', $null, 'Autodesk'), @('Revit', $null, $null))) {
+            $kept.Group = $case[0]; $kept.Year = $case[1]; $kept.Publisher = $case[2]; $kept.ThirdParty = -not $case[2]
+            @((Get-AdskRemnant -Packages @($kept) -Removed $revit) | Where-Object Path -eq $catalogPath).Count | Should Be 0
+        }
+        foreach ($case in @(@('AutoCAD', 2025, 'Main'), @('Revit', $null, 'Addon'), @('Revit', $null, 'DevTool'))) {
+            $kept.Group = $case[0]; $kept.Year = $case[1]; $kept.Role = $case[2]; $kept.Publisher = 'Autodesk'; $kept.ThirdParty = $false
+            @((Get-AdskRemnant -Packages @($kept) -Removed $revit) | Where-Object Path -eq $catalogPath).Count | Should Be 1
+        }
     }
 }
