@@ -56,16 +56,22 @@ function Invoke-AdskCleanerFlow {
     $selectedPackages = @($plan.Steps | ForEach-Object { $_.Package }) + $selectedNoCommand
     # Only the product's own folder: a shared InstallLocation (D:\Apps, C:\Windows) would match unrelated processes.
     $keptPackages = @($plan.Kept | ForEach-Object { $_.Package })
-    $probePaths = @($selectedPackages | Where-Object { Test-AdskProductFolder -Path $_.InstallLocation -Package $_ } |
-        ForEach-Object { ConvertTo-AdskNormalizedPath -Path $_.InstallLocation } | Sort-Object -Unique | Where-Object {
-            $candidate = $_
-            $owner = $selectedPackages | Where-Object { $_.InstallLocation -and (ConvertTo-AdskNormalizedPath -Path $_.InstallLocation) -eq $candidate -and $null -ne $_.Year } | Select-Object -First 1
-            # Revit or Navisworks never run from the AutoCAD folder; Civil 3D and unknown products can.
-            $possibleUsers = @($keptPackages | Where-Object { -not (Test-AdskProtectedRoot -Path $_.InstallLocation) -or $_.Group -in @('Civil3D', 'Other') })
-            $holder = Get-AdskFolderHolder -Path $candidate -Group $owner.Group -Year $owner.Year -Packages $possibleUsers
-            if ($holder) { Write-Host "Không đóng tiến trình trong ${candidate}: $holder" }
-            -not $holder
-        })
+    $possibleUsers = @($keptPackages | Where-Object { (Test-AdskProtectedRoot -Path $_.InstallLocation) -and $_.Group -in @('Civil3D', 'Other') })
+    $locatedUsers = @($keptPackages | Where-Object { -not (Test-AdskProtectedRoot -Path $_.InstallLocation) })
+    $probePaths = @()
+    $candidates = @($selectedPackages | Where-Object { Test-AdskProductFolder -Path $_.InstallLocation -Package $_ } |
+        ForEach-Object { [pscustomobject]@{ Path = (ConvertTo-AdskNormalizedPath -Path $_.InstallLocation); Group = $_.Group; Year = $_.Year } } |
+        Sort-Object Path -Unique)
+    foreach ($candidate in $candidates) {
+        $folder = @{ Path = $candidate.Path; Group = $candidate.Group; Year = $candidate.Year }
+        if (Get-AdskFolderHolder @folder -Packages $locatedUsers) { continue }
+        # Civil 3D and unknown products can run from the AutoCAD folder: show what is open there, but never close it.
+        $holder = Get-AdskFolderHolder @folder -Packages $possibleUsers
+        if (-not $holder) { $probePaths += $candidate.Path; continue }
+        foreach ($process in @(Get-AdskProcessByPath -Path $candidate.Path)) {
+            Write-Host ('Đang chạy, công cụ không tự đóng: {0} | {1} | {2}' -f $process.Id, $process.Path, $holder)
+        }
+    }
     $running = @($probePaths | ForEach-Object { Get-AdskProcessByPath -Path $_ } | Sort-Object Id -Unique)
     if ($running.Count) {
         Write-Host 'Tiến trình đang chạy trong thư mục sản phẩm được chọn:'

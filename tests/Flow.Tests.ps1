@@ -397,6 +397,30 @@ Describe 'The full plan is shown before GO' {
         (@($global:GoEvents | Where-Object { $_ -match '^stop ' }) -join ',') | Should BeExactly 'stop 11'
     }
 
+    It 'still offers to close Revit when another product of that year has no install folder' {
+        $global:GoRows = @($global:GoRows | Where-Object KeyName -in @('p1', 'p4'))
+        $global:GoRows[1].DisplayName = 'Autodesk Sample Viewer 2025'
+        $global:GoRows[1].InstallLocation = 'D:\Program Files\Autodesk'
+        $global:GoQuestions = @()
+        $null = Invoke-AdskCleanerFlow -Group Revit -Year 2025 -Execute -LogRoot $TestDrive -Confirm { param($message) $global:GoQuestions += $message; $true }
+        @(Get-BeforeGo | Where-Object { $_ -match 'Revit 2025\\Revit\.exe' }).Count | Should Be 1
+        $global:GoQuestions.Count | Should BeGreaterThan 0
+        @($global:GoEvents | Where-Object { $_ -eq 'stop 11' }).Count | Should Be 1
+    }
+
+    It 'lists but never closes a process in an AutoCAD folder that a kept Civil 3D may use' {
+        $global:GoRows = @($global:GoRows | Where-Object KeyName -in @('p1', 'p4'))
+        $global:GoRows[0].DisplayName = 'Autodesk AutoCAD 2024'
+        $global:GoRows[0].InstallLocation = 'D:\Program Files\Autodesk\AutoCAD 2024'
+        $global:GoRows[1].DisplayName = 'Autodesk Civil 3D 2024'
+        $global:GoRows[1].InstallLocation = $null
+        $null = Invoke-AdskCleanerFlow -Group AutoCAD -Year 2024 -Execute -LogRoot $TestDrive -Confirm { $true }
+        @(Get-BeforeGo | Where-Object { $_ -match 'AutoCAD 2024\\Revit\.exe' }).Count | Should Be 1
+        @(Get-BeforeGo | Where-Object { $_ -match 'Civil 3D 2024, which' }).Count | Should BeGreaterThan 0
+        @($global:GoEvents | Where-Object { $_ -match '^(stop|move) ' }).Count | Should Be 0
+        @($global:GoEvents | Where-Object { $_ -match '^run ' }).Count | Should Be 1
+    }
+
     It 'moves a listed folder whose service went away and leaves a folder that was not listed' {
         $global:GoRows = @($global:GoRows | Where-Object KeyName -ne 'p3')
         $global:GoServices = @([pscustomobject]@{ Name = 'S'; PathName = '"D:\Program Files\Autodesk\Revit 2025\svc.exe"' })

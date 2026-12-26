@@ -133,13 +133,12 @@ function Get-AdskFolderHolder {
             continue
         }
         if ($package.Role -eq 'DevTool' -or ($package.Group -in @('Shared', 'Infrastructure') -and -not $package.ThirdParty)) { continue }
-        if ($null -eq $package.Year) {
-            # Year-less Autodesk products (ReCap) come with most installs; only an AutoCAD folder is known to be shared.
-            $possible = ($Group -eq 'AutoCAD' -and $package.Group -in @('Civil3D', 'Other')) -or
-                ($package.Group -in @($Group, 'Other') -and $package.ThirdParty -and [string]::IsNullOrWhiteSpace($package.Publisher))
-        } else {
-            $possible = $package.Year -eq $Year -and ($Group -eq 'AutoCAD' -or $package.Group -in @($Group, 'Other'))
-        }
+        # Only AutoCAD folders are known to be shared, so any product of that year counts there. Year-less Autodesk products
+        # (ReCap) come with most installs and count only for AutoCAD. An entry without a publisher could be anything.
+        $sameYear = $null -ne $package.Year -and $package.Year -eq $Year
+        $possible = ($Group -eq 'AutoCAD' -and ($sameYear -or ($null -eq $package.Year -and $package.Group -in @('Civil3D', 'Other')))) -or
+            ($package.ThirdParty -and [string]::IsNullOrWhiteSpace($package.Publisher) -and
+                $package.Group -in @($Group, 'Other') -and ($sameYear -or $null -eq $package.Year))
         if ($possible) { return "may be used by $($package.DisplayName), which has no usable install location" }
     }
 }
@@ -160,8 +159,15 @@ function Get-AdskRemnant {
     foreach ($package in $RemovedPackages) {
         if (-not @($Removed | Where-Object { $_.Group -eq $package.Group -and $_.Year -eq $package.Year }).Count) { continue }
         if (Test-AdskProtectedRoot -Path $package.InstallLocation) { continue }
-        Assert-AdskRemnantPath $package.InstallLocation
-        $entry = [pscustomobject]@{ Path = (ConvertTo-AdskNormalizedPath -Path $package.InstallLocation)
+        $location = ConvertTo-AdskNormalizedPath -Path $package.InstallLocation
+        try { Assert-AdskRemnantPath $location }
+        catch {
+            if ($_.Exception.Message -like 'Protected workspace*') { throw }
+            # One malformed or network location must not stop the run.
+            $null = $Held.Add([pscustomobject]@{ Path = $location; Group = $package.Group; Year = $package.Year; Reason = 'not a usable local path' })
+            continue
+        }
+        $entry = [pscustomobject]@{ Path = $location
             Kind = 'Folder'; Group = $package.Group; Year = $package.Year; UserData = $false
             Reason = 'install location of removed package'; Product = $package.DisplayName }
         if (Test-AdskProductFolder -Path $package.InstallLocation -Package $package) { $catalog += $entry }

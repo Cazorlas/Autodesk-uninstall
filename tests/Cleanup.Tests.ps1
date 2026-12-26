@@ -427,6 +427,24 @@ Describe 'Install locations must be the own folder of the product' {
         }
     }
 
+    It 'accepts an unnormalized own folder and holds back anything that is not a local path' {
+        $env:AdskTestRoot = 'D:\Program Files\Autodesk'
+        try {
+            foreach ($location in @(' D:\Program Files\Autodesk\\Revit 2025\ ', '%AdskTestRoot%\Revit 2025\')) {
+                $package.InstallLocation = $location
+                $items = @(Get-AdskRemnant -Removed $removed -RemovedPackages @($package))
+                $items.Count | Should Be 1
+                $items[0].Path | Should BeExactly 'D:\Program Files\Autodesk\Revit 2025'
+            }
+        } finally { Remove-Item Env:AdskTestRoot }
+        foreach ($location in @('\\server\share\Revit 2025', '"D:\Program Files\Autodesk\Revit 2025"', '%NoSuchVariable%\Revit 2025', 'D:\%NoSuchVariable%\Revit 2025')) {
+            $package.InstallLocation = $location
+            $held = New-Object System.Collections.ArrayList
+            @(Get-AdskRemnant -Removed $removed -RemovedPackages @($package) -Held $held).Count | Should Be 0
+            $held.Count | Should Be 1
+        }
+    }
+
     It 'refuses to move a shared folder even when it is handed over as a remnant' {
         foreach ($path in @('D:\Apps', 'D:\Projects', 'C:\Windows', 'D:\Software\CAD')) {
             $item = [pscustomobject]@{ Path = $path; Kind = 'Folder'; Group = 'Revit'; Year = 2025; UserData = $false
@@ -494,11 +512,11 @@ Describe 'AutoCAD folder shared with a kept product' {
     It 'keeps another product folder only for entries whose owner is unclear' {
         $revit = @(@{ Group = 'Revit'; Year = 2025 })
         $catalogPath = "$env:ProgramData\Autodesk\RVT 2025"
-        foreach ($case in @(@('Other', 2025, 'Autodesk'), @('Other', $null, $null), @('Revit', $null, $null))) {
+        foreach ($case in @(@('Other', 2025, $null), @('Other', $null, $null), @('Revit', $null, $null), @('Revit', 2025, $null))) {
             $kept.Group = $case[0]; $kept.Year = $case[1]; $kept.Publisher = $case[2]; $kept.ThirdParty = -not $case[2]
             @((Get-AdskRemnant -Packages @($kept) -Removed $revit) | Where-Object Path -eq $catalogPath).Count | Should Be 0
         }
-        foreach ($case in @(@('AutoCAD', 2025, 'Main'), @('Other', $null, 'Main'), @('Revit', $null, 'Addon'), @('Revit', $null, 'DevTool'))) {
+        foreach ($case in @(@('AutoCAD', 2025, 'Main'), @('Other', 2025, 'Main'), @('Other', $null, 'Main'), @('Revit', $null, 'Addon'), @('Revit', $null, 'DevTool'))) {
             $kept.Group = $case[0]; $kept.Year = $case[1]; $kept.Role = $case[2]; $kept.Publisher = 'Autodesk'; $kept.ThirdParty = $false
             @((Get-AdskRemnant -Packages @($kept) -Removed $revit) | Where-Object Path -eq $catalogPath).Count | Should Be 1
         }
