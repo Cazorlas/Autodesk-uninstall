@@ -44,7 +44,7 @@ Describe 'Inventory contract' {
     }
 
     It '05 identifies the Revit 2024 update' {
-        $package = Get-FixturePackage 'Autodesk Revit 2024.3.5 Update'
+        $package = Get-FixturePackage 'Autodesk Revit 2024.0.1 Update'
         $package.Group | Should BeExactly 'Revit'
         $package.Year | Should Be 2024
         $package.Role | Should BeExactly 'Update'
@@ -59,7 +59,7 @@ Describe 'Inventory contract' {
     }
 
     It '07 separates developer tools and third-party publishers' {
-        $pyRevit = Get-FixturePackage 'pyRevit version 6.5.3.26176'
+        $pyRevit = Get-FixturePackage 'pyRevit version 1.2.3.4'
         $pyRevit.Role | Should BeExactly 'DevTool'
         $pyRevit.ThirdParty | Should Be $true
         ($null -eq $pyRevit.Year) | Should Be $true
@@ -68,7 +68,7 @@ Describe 'Inventory contract' {
         $sdk.Year | Should Be 2027
         foreach ($lookup in @(Get-FixturePackage 'RevitLookup')) {
             $lookup.Role | Should BeExactly 'DevTool'
-            if ($lookup.Publisher -eq 'Lookup Foundation') {
+            if ($lookup.Publisher -eq 'Example Tools Foundation') {
                 $lookup.ThirdParty | Should Be $true
             } else {
                 $lookup.Publisher | Should BeExactly 'Autodesk'
@@ -78,7 +78,7 @@ Describe 'Inventory contract' {
     }
 
     It '08 identifies Access infrastructure without deriving a year from its version' {
-        $package = Get-FixturePackage 'Autodesk Access 2.24.0.516'
+        $package = Get-FixturePackage 'Autodesk Access 1.0.0.1'
         $package.Group | Should BeExactly 'Infrastructure'
         $package.Role | Should BeExactly 'Infrastructure'
         ($null -eq $package.Year) | Should Be $true
@@ -120,15 +120,16 @@ Describe 'Inventory contract' {
         ($null -eq $package.ProductCode) | Should Be $true
     }
 
-    It 'gets all 163 fixture rows through a mocked registry boundary without deduplicating names' {
+    It 'gets every fixture row through a mocked registry boundary without deduplicating names' {
         Mock Get-AdskRegistryRows {
             $moduleDir = Split-Path (Get-Module AutodeskCleaner).Path
             $rows = Get-Content -LiteralPath (Join-Path $moduleDir '../tests/fixtures/arp-host.json') -Raw -Encoding UTF8 | ConvertFrom-Json
             $rows
         } -ModuleName AutodeskCleaner
+        $expected = @(Get-FixtureRows).Count
         $packages = @(Get-AdskPackage)
-        $packages.Count | Should Be 163
-        @($packages.Id | Select-Object -Unique).Count | Should Be 163
+        $packages.Count | Should Be $expected
+        @($packages.Id | Select-Object -Unique).Count | Should Be $expected
         @($packages | Where-Object { $_.DisplayName -eq 'Autodesk Navisworks Manage 2024' }).Count | Should Be 2
         Assert-MockCalled Get-AdskRegistryRows -ModuleName AutodeskCleaner -Times 1 -Exactly
     }
@@ -150,5 +151,60 @@ Describe 'T8 Desktop Connector inventory' {
         $package.Group | Should BeExactly 'DesktopConnector'
         ($null -eq $package.Year) | Should Be $true
         $package.Kind | Should BeExactly 'MSI'
+    }
+}
+
+Describe 'Fixture privacy' {
+    It 'contains only invented profile names, publishers and product codes' {
+        $path = Join-Path $PSScriptRoot 'fixtures/arp-host.json'
+        $text = Get-Content -LiteralPath $path -Raw -Encoding UTF8
+        # The JSON text escapes each path separator as two backslashes.
+        $profiles = @([regex]::Matches($text, '(?i)\\Users\\+([^\\"]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+        ($profiles -join ',') | Should BeExactly 'sample-user'
+        foreach ($row in Get-FixtureRows) {
+            if ($row.Publisher -notmatch '^(Autodesk(, Inc\.)?|Example .+)$') { throw "Unexpected publisher: $($row.Publisher)" }
+            if ($row.KeyName -notmatch '^\{?[0-9A-F]{8}-0000-4000-8000-[0-9A-F]{12}(\}|_is1)$') { throw "Product code is not invented: $($row.KeyName)" }
+        }
+    }
+}
+
+Describe 'Publisher and group recognition' {
+    BeforeEach {
+        $row = @(Get-FixtureRows)[0]
+        $row.QuietUninstallString = $null
+    }
+
+    It 'treats a missing publisher as third party' {
+        $row.DisplayName = 'Company tools for Revit 2025'
+        foreach ($publisher in @($null, '', '   ')) {
+            $row.Publisher = $publisher
+            (ConvertTo-AdskPackage $row).ThirdParty | Should Be $true
+        }
+        $row.Publisher = 'Autodesk, Inc.'
+        (ConvertTo-AdskPackage $row).ThirdParty | Should Be $false
+    }
+
+    It 'does not find a product name inside a longer word' {
+        foreach ($name in @('Inventory Manager', 'Autodesk Inventory Manager 2025', 'Mayan Calendar', 'Academy Tools', 'Certificate Viewer', 'Versa Tools', 'Periodisation Kit')) {
+            $row.DisplayName = $name
+            (ConvertTo-AdskPackage $row).Group | Should BeExactly 'Other'
+        }
+    }
+
+    It 'still recognizes the real product names' {
+        $expected = @{ 'Autodesk Inventor Professional 2025' = 'Inventor'; 'Autodesk Maya 2025' = 'Maya'; 'Maya2025' = 'Maya'
+            'ACAD Private' = 'AutoCAD'; 'Autodesk CER' = 'Shared'; 'RSA COM' = 'Revit'; 'REX Framework' = 'Revit'; 'Autodesk AdODIS' = 'Infrastructure' }
+        foreach ($name in $expected.Keys) {
+            $row.DisplayName = $name
+            (ConvertTo-AdskPackage $row).Group | Should BeExactly $expected[$name]
+        }
+    }
+
+    It 'reads only Autodesk rows from the registry and drops unrelated look-alike names' {
+        Test-AdskRegistryRow -DisplayName 'Inventory Manager' -Publisher $null | Should Be $false
+        Test-AdskRegistryRow -DisplayName 'Mayan Calendar' -Publisher 'Example Vendor' | Should Be $false
+        Test-AdskRegistryRow -DisplayName 'Inventor 2025' -Publisher $null | Should Be $true
+        Test-AdskRegistryRow -DisplayName 'pyRevit version 1.2.3.4' -Publisher 'Example Publisher' | Should Be $true
+        Test-AdskRegistryRow -DisplayName 'Anything' -Publisher 'Autodesk, Inc.' | Should Be $true
     }
 }

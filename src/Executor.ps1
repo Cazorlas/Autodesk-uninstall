@@ -22,6 +22,16 @@ function Get-AdskUninstallCommand {
     return $null
 }
 
+function Get-AdskSharedBlocker {
+    # Names what still needs the shared components, from a fresh inventory. An unreadable inventory also blocks.
+    param([Parameter(Mandatory = $true)][psobject]$Plan)
+    $selectedIds = @(@($Plan.Steps) + @($Plan.Skipped) | Where-Object { $_ -and $_.Package.Group -notin @('Shared', 'Infrastructure') } |
+        ForEach-Object { $_.Package.Id })
+    try { $left = @(Get-AdskPackage | Where-Object { $selectedIds -contains $_.Id -or (Test-AdskNeedsShared -Package $_) }) }
+    catch { return "unknown, the inventory could not be read: $($_.Exception.Message)" }
+    @($left | ForEach-Object { $_.DisplayName } | Select-Object -Unique) -join '; '
+}
+
 function Invoke-AdskRemovalPlan {
     [CmdletBinding()]
     param(
@@ -36,6 +46,8 @@ function Invoke-AdskRemovalPlan {
     $failedGroups = @()
     $rebootRequired = $false
     $stopped = $false
+    $notRemoved = @()
+    $sharedBlocker = $null
     foreach ($step in @($Plan.Steps | Sort-Object Order)) {
         $package = $step.Package
         $code = [string]$package.ProductCode
@@ -48,12 +60,19 @@ function Invoke-AdskRemovalPlan {
             Command = $command; LogFile = $logFile; Reason = $null
         }
         $groupFailed = @($failedGroups | Where-Object { $_.Group -eq $package.Group -and $_.Year -eq $package.Year }).Count -gt 0
-        if ($DryRun) { $result.Status = 'DryRun' }
+        $isShared = $package.Group -in @('Shared', 'Infrastructure')
+        if ($isShared -and -not $DryRun -and -not $stopped -and -not $failedGroups.Count -and -not $notRemoved.Count -and $null -eq $sharedBlocker) {
+            $sharedBlocker = [string](Get-AdskSharedBlocker -Plan $Plan)
+        }
+        $blockedBy = if ($notRemoved.Count) { $notRemoved -join '; ' } else { $sharedBlocker }
+        if ($null -eq $command) { $result.Status = 'Skipped'; $result.Reason = 'no silent uninstall' }
+        elseif ($isShared -and $blockedBy -and -not $stopped -and -not $failedGroups.Count) {
+            $result.Status = 'Skipped'; $result.Reason = "needed by a product that is still installed: $blockedBy"
+        }
+        elseif ($DryRun) { $result.Status = 'DryRun' }
         elseif ($stopped) { $result.Status = 'Skipped'; $result.Reason = 'run stopped after timeout' }
-        elseif ($groupFailed -or ($failedGroups.Count -gt 0 -and $package.Group -in @('Shared', 'Infrastructure'))) {
+        elseif ($groupFailed -or ($failedGroups.Count -gt 0 -and $isShared)) {
             $result.Status = 'Skipped'; $result.Reason = 'earlier step failed'
-        } elseif ($null -eq $command) {
-            $result.Status = 'Skipped'; $result.Reason = 'no silent uninstall'
         } else {
             try {
                 if ($step.Action -eq 'UninstallIfPresent') {
@@ -94,6 +113,7 @@ function Invoke-AdskRemovalPlan {
                 $failedGroups += [pscustomobject]@{ Group = $package.Group; Year = $package.Year }
             }
         }
+        if (-not $isShared -and $result.Status -notin @('Succeeded', 'AlreadyGone', 'DryRun')) { $notRemoved += $package.DisplayName }
         Add-Content -LiteralPath $runLog -Value ('{0}: {1} | {2} | {3} {4} {5} | {6} {7}' -f $step.Order, $package.DisplayName, $package.Id, $result.Status, $result.ExitCode, $result.Reason, $(if ($result.Command) { $result.Command.FilePath } else { '' }), $(if ($result.Command) { $result.Command.ArgumentList } else { '' })) -Encoding UTF8 -ErrorAction Stop
         $results += $result
     }

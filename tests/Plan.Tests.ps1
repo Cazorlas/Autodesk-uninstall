@@ -23,7 +23,7 @@ Describe 'Removal plan contract' {
         @($plan.Steps | Where-Object { $_.Package.Group -ne 'Revit' }).Count | Should Be 0
         @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Generative Design For Revit' }).Count | Should Be 0
         $plan.SharedRemoved | Should Be $false
-        @($plan.Kept | Where-Object { $_.Package.DisplayName -eq 'Autodesk Access 2.24.0.516' -and $_.Reason }).Count | Should Be 1
+        @($plan.Kept | Where-Object { $_.Package.DisplayName -eq 'Autodesk Access 1.0.0.1' -and $_.Reason }).Count | Should Be 1
     }
 
     It '12 selects every Revit year and year-less members while keeping other groups' {
@@ -60,7 +60,7 @@ Describe 'Removal plan contract' {
 
     It '14 includes pyRevit and RevitLookup only with IncludeThirdParty' {
         $plan = New-AdskRemovalPlan -Packages $packages -All -IncludeThirdParty
-        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'pyRevit version 6.5.3.26176' }).Count | Should Be 1
+        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'pyRevit version 1.2.3.4' }).Count | Should Be 1
         @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'RevitLookup' }).Count | Should Be 2
         @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Revit 2027 SDK' }).Count | Should Be 1
     }
@@ -119,5 +119,68 @@ Describe 'T8 Desktop Connector removal plan' {
         ($null -eq $plan.Steps[0].Package.Year) | Should Be $true
         @($plan.Steps | Where-Object { $_.Package.Group -in @('Shared', 'Infrastructure') }).Count | Should Be 0
         $plan.SharedRemoved | Should Be $false
+    }
+}
+
+Describe 'Packages without a publisher' {
+    BeforeEach {
+        $packages = @(Get-FixtureRows | ConvertTo-AdskPackage)
+        $row = @(Get-FixtureRows)[0]
+        $row.KeyName = 'company-tools'
+        $row.DisplayName = 'Company tools for Revit 2025'
+        $row.Publisher = $null
+        $packages += ConvertTo-AdskPackage $row
+    }
+
+    It 'are kept by default and selected only with IncludeThirdParty' {
+        $plan = New-AdskRemovalPlan -Packages $packages -Group Revit -Year 2025
+        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Company tools for Revit 2025' }).Count | Should Be 0
+        @($plan.Kept | Where-Object { $_.Package.DisplayName -eq 'Company tools for Revit 2025' -and $_.Reason -match 'no publisher' }).Count | Should Be 1
+        $plan = New-AdskRemovalPlan -Packages $packages -Group Revit -Year 2025 -IncludeThirdParty
+        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Company tools for Revit 2025' }).Count | Should Be 1
+    }
+
+    It 'still protect shared components, because the owner of the entry is unknown' {
+        $plan = New-AdskRemovalPlan -Packages $packages -All
+        $plan.SharedRemoved | Should Be $false
+        @($plan.Steps | Where-Object { $_.Package.Group -in @('Shared', 'Infrastructure') }).Count | Should Be 0
+    }
+}
+
+Describe 'Products that cannot be removed automatically' {
+    BeforeEach {
+        $packages = @(Get-FixtureRows | ConvertTo-AdskPackage)
+        $row = @(Get-FixtureRows)[0]
+        $row.KeyName = 'manual-product'
+        $row.DisplayName = 'Autodesk Inventor 2025'
+        $row.QuietUninstallString = $null
+        $row.UninstallString = '"C:\Program Files\Autodesk\Inventor 2025\setup.exe" /uninstall'
+    }
+
+    It 'skips an uninstaller without a silent mode and keeps the shared components' {
+        $plan = New-AdskRemovalPlan -Packages ($packages + (ConvertTo-AdskPackage $row)) -All
+        @($plan.Steps | Where-Object { $_.Package.DisplayName -eq 'Autodesk Inventor 2025' }).Count | Should Be 0
+        @($plan.Skipped | Where-Object { $_.Package.DisplayName -eq 'Autodesk Inventor 2025' -and $_.Reason -match 'silent' -and -not $_.RemovedWithBundle }).Count | Should Be 1
+        $plan.SharedRemoved | Should Be $false
+        ($plan.SharedBlockedBy -join ',') | Should BeExactly 'Autodesk Inventor 2025'
+        @($plan.Steps | Where-Object { $_.Package.Group -in @('Shared', 'Infrastructure') }).Count | Should Be 0
+        @($plan.Kept | Where-Object { $_.Package.Group -eq 'Infrastructure' -and $_.Reason -match 'Autodesk Inventor 2025' }).Count | Should BeGreaterThan 0
+    }
+
+    It 'does the same for a product without any uninstall command' {
+        $row.UninstallString = $null
+        foreach ($hidden in @($null, 1)) {
+            $row.SystemComponent = $hidden
+            $plan = New-AdskRemovalPlan -Packages ($packages + (ConvertTo-AdskPackage $row)) -All
+            $plan.SharedRemoved | Should Be $false
+            ($plan.SharedBlockedBy -join ',') | Should BeExactly 'Autodesk Inventor 2025'
+        }
+    }
+
+    It 'expects a hidden registration to go with the visible bundle of the same product' {
+        $plan = New-AdskRemovalPlan -Packages $packages -All
+        $plan.SharedRemoved | Should Be $true
+        @($plan.SharedBlockedBy).Count | Should Be 0
+        @($plan.Skipped | Where-Object { -not $_.RemovedWithBundle }).Count | Should Be 0
     }
 }
