@@ -494,11 +494,11 @@ Describe 'AutoCAD folder shared with a kept product' {
     It 'keeps another product folder only for entries whose owner is unclear' {
         $revit = @(@{ Group = 'Revit'; Year = 2025 })
         $catalogPath = "$env:ProgramData\Autodesk\RVT 2025"
-        foreach ($case in @(@('Other', 2025, 'Autodesk'), @('Other', $null, 'Autodesk'), @('Revit', $null, $null))) {
+        foreach ($case in @(@('Other', 2025, 'Autodesk'), @('Other', $null, $null), @('Revit', $null, $null))) {
             $kept.Group = $case[0]; $kept.Year = $case[1]; $kept.Publisher = $case[2]; $kept.ThirdParty = -not $case[2]
             @((Get-AdskRemnant -Packages @($kept) -Removed $revit) | Where-Object Path -eq $catalogPath).Count | Should Be 0
         }
-        foreach ($case in @(@('AutoCAD', 2025, 'Main'), @('Revit', $null, 'Addon'), @('Revit', $null, 'DevTool'))) {
+        foreach ($case in @(@('AutoCAD', 2025, 'Main'), @('Other', $null, 'Main'), @('Revit', $null, 'Addon'), @('Revit', $null, 'DevTool'))) {
             $kept.Group = $case[0]; $kept.Year = $case[1]; $kept.Role = $case[2]; $kept.Publisher = 'Autodesk'; $kept.ThirdParty = $false
             @((Get-AdskRemnant -Packages @($kept) -Removed $revit) | Where-Object Path -eq $catalogPath).Count | Should Be 1
         }

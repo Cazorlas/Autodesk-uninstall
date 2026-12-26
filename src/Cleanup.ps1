@@ -134,8 +134,9 @@ function Get-AdskFolderHolder {
         }
         if ($package.Role -eq 'DevTool' -or ($package.Group -in @('Shared', 'Infrastructure') -and -not $package.ThirdParty)) { continue }
         if ($null -eq $package.Year) {
-            $possible = $package.Group -eq 'Other' -or ($Group -eq 'AutoCAD' -and $package.Group -eq 'Civil3D') -or
-                ($package.Group -eq $Group -and $package.ThirdParty -and [string]::IsNullOrWhiteSpace($package.Publisher))
+            # Year-less Autodesk products (ReCap) come with most installs; only an AutoCAD folder is known to be shared.
+            $possible = ($Group -eq 'AutoCAD' -and $package.Group -in @('Civil3D', 'Other')) -or
+                ($package.Group -in @($Group, 'Other') -and $package.ThirdParty -and [string]::IsNullOrWhiteSpace($package.Publisher))
         } else {
             $possible = $package.Year -eq $Year -and ($Group -eq 'AutoCAD' -or $package.Group -in @($Group, 'Other'))
         }
